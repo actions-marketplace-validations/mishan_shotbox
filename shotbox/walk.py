@@ -4,24 +4,30 @@ what came of it. docs/walk.md."""
 import argparse
 import base64
 import contextlib
+import fnmatch
 import hashlib
 import io
 import json
 import os
 import re
+import secrets as tokens
+import shutil
+import subprocess
 import sys
 import time
 from html import escape
 from pathlib import Path
-from urllib.parse import quote, quote_plus, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from . import targets
 from .session import SessionError
 from .webdriver import ELEMENT, LOOPBACK, Browser, Refused, Silent
 
-WORKS, BROKEN, NOT_TRIED = "works", "broken", "not tried"
+WORKS, FLAWED, BROKEN = "works", "has a problem", "broken"
+UNSURE, NOT_TRIED, LEFT_OUT = "not all checked", "not tried", "left out"
 WITHIN = 10
 SLOW_MS = 500
+LONG = 60, 300   # characters shown of a name on the page, and of a line it said
 KEYS = {"Enter": "\ue007", "Tab": "\ue004", "Escape": "\ue00c", "Space": " ", "Backspace": "\ue003",
         "Delete": "\ue017", "ArrowLeft": "\ue012", "ArrowUp": "\ue013", "ArrowRight": "\ue014",
         "ArrowDown": "\ue015", "PageUp": "\ue00e", "PageDown": "\ue00f", "Home": "\ue011",
@@ -41,8 +47,9 @@ const seen = (e) => {
 };
 """
 FIND = SCRIPT + r"""
-const [words, what] = arguments, found = [], off = [];
-for (const e of all(document).filter((e) => e.matches(what))) {
+const [words, what, within] = arguments, found = [], off = [];
+const roots = within ? all(document).filter((e) => e.matches(within)) : [document];
+for (const e of new Set(roots.flatMap((r) => all(r)).filter((e) => e.matches(what)))) {
     const button = e.matches('input[type=button], input[type=submit], input[type=reset]');
     const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
         .map((id) => e.getRootNode().getElementById(id)?.textContent).join(' ');
@@ -68,26 +75,137 @@ SHOWN = SCRIPT + r"""
 return all(document, true).flatMap((e) => [e.localName === 'body' || e.parentNode?.host ? e.innerText : '',
     e.type === 'password' ? '' : typeof e.value === 'string' ? e.value : '', e.placeholder || '']).join('\n');
 """
-# As a driver's own click does: into view, and whether it's what a finger there meets.
-REACHED = r"""
-const [e] = arguments, middle = () => {
-    const r = e.getClientRects()[0] || new DOMRect(), mid = (a, b, most) => (Math.max(0, a) + Math.min(most, b)) / 2;
-    return [mid(r.left, r.right, innerWidth), mid(r.top, r.bottom, innerHeight)];
-};
-const met = () => { const at = e.getRootNode().elementFromPoint(...middle()); return at && e.contains(at); };
-if (!met())
-    e.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-return Boolean(met());
-"""
 PRESSED = ", ".join(["a[href]", "button", "summary", "input:not([type=hidden])", "select", "textarea",
                      "[onclick]", *(f"[role={r}]" for r in (
                          "button", "link", "tab", "menuitem", "menuitemcheckbox", "menuitemradio",
                          "checkbox", "radio", "switch", "option"))])
+# What a person would call wrong with a page that does all it's asked. A name
+# on the page is between two marks, to be shortened once secrets are out of it.
+ABOUT = SCRIPT + r"""
+const view = document.documentElement, up = (e) => e.parentElement || e.getRootNode().host;
+const about = (e) => {
+    const name = flat(e.getAttribute('aria-label') || e.innerText || e.getAttribute('name')).replace(/[\x01\x02]/g, '');
+    return e.localName + (e.id && '#' + e.id) + (name && ` "\x01${name}\x02"`);
+};
+/* The window scrolls as the page's outermost box says, or else its body. */
+const across = [view, document.body].map((e) => e ? getComputedStyle(e).overflowX : 'visible').find((x) => x !== 'visible');
+const wide = /hidden|clip/.test(across) ? 0 : view.scrollWidth - view.clientWidth;
+"""
+SIDEWAYS = ABOUT + "return wide > 1 ? [`it scrolls sideways, by ${wide} px`] : [];"
+CUT = ABOUT + r"""
+const hides = /hidden|clip/, scrolls = /auto|scroll/;
+/* A line, by the boxes it's in: all in sight, cut, or, where none of it shows, away. */
+const line = (r, e) => {
+    let across = wide > 1, down = false, shown = 'whole';
+    for (let c = e; c && c !== document.body && c !== view; c = up(c)) {
+        const s = getComputedStyle(c), b = c.getBoundingClientRect();
+        across ||= scrolls.test(s.overflowX);
+        down ||= scrolls.test(s.overflowY);
+        const x = Math.min(r.right, b.right) - Math.max(r.left, b.left), y = Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top);
+        /* A box for screen readers alone. */
+        if (hides.test(s.overflowX) && (b.width <= 1 || b.height <= 1)) return 'away';
+        if (!across && hides.test(s.overflowX) && r.width - x > 1) shown = x > 0 && shown !== 'away' ? 'cut' : 'away';
+        if (!down && hides.test(s.overflowY) && y < r.height * .7) shown = y > 0 && shown !== 'away' ? 'cut' : 'away';
+        if (s.position === 'fixed') return shown;
+    }
+    return shown === 'whole' && !across && r.left >= 0 && r.left < view.clientWidth && r.right - view.clientWidth > 1 ? 'cut' : shown;
+};
+const range = document.createRange();
+return all(document).filter((e) => {
+    if (!seen(e) || arguments[0] && e.closest(arguments[0]) || e.matches('option, script, style')) return false;
+    const lines = [...e.childNodes].filter((t) => t.nodeType === 3 && t.data.trim()).flatMap((t) => {
+        range.selectNodeContents(t);
+        return [...range.getClientRects()].filter((r) => r.width > 1 && r.height > 1).map((r) => line(r, e));
+    });
+    /* All of it away is folded, not cut. */
+    return lines.includes('cut') || lines.includes('away') && lines.includes('whole');
+}).map((e) => `${about(e)} is cut off`);
+"""
+COVERED = ABOUT + r"""
+const [pressed, over] = arguments, found = [];
+let unseen = false;
+/* A phone's Firefox, scrolled and back, shows the page off by the height of its bar. */
+const stays = /Android.*Firefox/.test(navigator.userAgent);
+const pinned = (e) => { for (; e; e = up(e)) if (/fixed|sticky/.test(getComputedStyle(e).position)) return e; };
+const every = all(document), modal = every.filter((e) => e.matches(':modal')).pop(), from = [scrollX, scrollY];
+/* Whether a box it's in has it scrolled or folded out of sight. */
+const away = (e, x, y) => {
+    for (let c = up(e); c && c !== document.body && c !== view; c = up(c)) {
+        const s = getComputedStyle(c), b = c.getBoundingClientRect();
+        if (s.overflowX !== 'visible' && (x < b.left || x > b.right) || s.overflowY !== 'visible' && (y < b.top || y > b.bottom)) return true;
+        if (s.position === 'fixed') return false;
+    }
+};
+const middle = (e) => { const r = e.getClientRects()[0]; return r && [r.left + r.width / 2, r.top + r.height / 2, r]; };
+for (const e of modal ? all(modal) : every) {
+    if (!e.matches(pressed) || !seen(e) || !middle(e) || e.matches(':disabled, [aria-disabled=true], [inert] *')) continue;
+    /* Looked at where a person would have it. Back before the page draws. */
+    if (!modal && !stays && !pinned(e))
+        scrollBy({ top: middle(e)[1] - innerHeight / 2, behavior: 'instant' });
+    const [x, y, r] = middle(e);
+    unseen ||= stays && !modal && !pinned(e) && (y < 0 || y >= innerHeight) && !away(e, x, y);
+    if (x < 0 || y < 0 || x >= view.clientWidth || y >= innerHeight || away(e, x, y)) continue;
+    let hit = document.elementFromPoint(x, y);
+    for (let in_; (in_ = hit?.shadowRoot?.elementFromPoint(x, y)) && in_ !== hit;) hit = in_;
+    if (!hit || e.contains(hit) || hit.contains(e) || [...e.labels || []].some((l) => l.contains(hit)) || over && hit.closest(over)) continue;
+    /* What was opened over the page covers it by design. */
+    if (hit.closest('dialog, [popover], [role=dialog], [role=menu], [role=listbox]')) continue;
+    /* What stays put while the page scrolls covers only what can't be scrolled clear of it. */
+    const bar = pinned(hit);
+    if (bar && !pinned(e)) {
+        const b = bar.getBoundingClientRect(), low = b.top + b.bottom > innerHeight;
+        if (low ? view.scrollHeight - innerHeight - scrollY >= r.bottom - b.top : scrollY >= b.bottom - r.top) continue;
+    }
+    found.push(`${about(e)} is covered by ${about(hit)}`);
+}
+if (!stays) scrollTo({ left: from[0], top: from[1], behavior: 'instant' });
+return [found, unseen];
+"""
+# Those that can be seen, or all, as a box can be drawn by its label.
+CHOSEN = SCRIPT + r"""
+const found = all(document).filter((e) => e.matches(arguments[0])), shown = found.filter(seen);
+return arguments[1] || shown.length ? shown : found;
+"""
+# Where each is on the screen, by what it links to or says, which a redraw
+# keeps, and which of those of that name it is.
+PLACES = SCRIPT + r"""
+const times = {};
+return all(document).filter((e) => e.matches(arguments[0]) && seen(e)).map((e) => {
+    const link = e.matches('a[href]') ? e : e.querySelector('a[href]'), r = e.getBoundingClientRect();
+    const name = e.id || link?.getAttribute('href') || flat(e.innerText);
+    times[name] = (times[name] || 0) + 1;
+    return [times[name] > 1 ? `${name} (${times[name]})` : name, r.left, r.top];
+});
+"""
 FIELD = "input:not([type=hidden]), textarea, [contenteditable]"
+
+
+# Whether a finger meets it, at the middle of what shows of it.
+MET = """
+const [e] = arguments, v = visualViewport, r = e.getClientRects()[0] || new DOMRect();
+const mid = (a, b, from, size) => (Math.max(from, a) + Math.min(from + size, b)) / 2;
+const hit = e.getRootNode().elementFromPoint(mid(r.left, r.right, v.offsetLeft, v.width), mid(r.top, r.bottom, v.offsetTop, v.height));
+return !!hit && (e.contains(hit) || [...e.labels || []].some((l) => l.contains(hit)));
+"""
+SCROLLED = "return [scrollX, scrollY];"
+BRING = "arguments[0].scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); return true;"
 
 
 class Broken(Exception):
     pass
+
+
+GAP = r"(?:\s|\+|&nbsp;|\\[nrt]|%(?:20|0[9ad])|\\u00(?:20|0[9ad]))+"
+
+
+def any_way(c):
+    """A character as it is, or escaped in JSON, Python, HTML or an address:
+    each writer chooses which it escapes, and may choose others next time."""
+    units = c.encode("utf-16-be", "surrogatepass").hex()
+    forms = {c, json.dumps(c)[1:-1], repr(c)[1:-1], escape(c), "\\" + c, f"&#{ord(c)};", f"&#x{ord(c):x};",
+             "".join(rf"\u{units[i:i + 4]}" for i in range(0, len(units), 4)),
+             "".join(f"%{b:02x}" for b in c.encode("utf-8", "surrogatepass"))}
+    return f"(?:{'|'.join(map(re.escape, sorted(forms, key=len, reverse=True)))})"
 
 
 class Secrets(dict):
@@ -109,17 +227,60 @@ class Secrets(dict):
         if not isinstance(value, str):
             return value
         for name, secret in sorted(self.items(), key=lambda s: -len(s[1])):
-            forms = {secret, json.dumps(secret)[1:-1], json.dumps(secret, ensure_ascii=False)[1:-1],
-                     quote(secret), quote(secret, safe=""), quote_plus(secret), escape(secret),
-                     repr(secret)[1:-1]}
-            for form in sorted(forms, key=len, reverse=True):
-                loose = r"\s+".join(map(re.escape, form.split()))
-                value = re.sub(loose, lambda _, n=name: f"[{n}]", value, flags=re.I)
+            anyhow = GAP.join("".join(map(any_way, word)) for word in secret.split())
+            value = re.sub(anyhow, lambda _, n=name: f"[{n}]", value, flags=re.I)
         return value
 
     def shown(self, browser):
         text = "".join(browser.run(SHOWN).split()).lower()
         return next((n for n, s in self.items() if "".join(s.split()).lower() in text), None)
+
+
+class Leased(Browser):
+    """A target's browser, and what else the target can do."""
+
+    def __init__(self, got):
+        super().__init__(got["webdriver"], got["capabilities"], got.get("window"))
+        self.lease = got["lease"]
+        # By a selector: where what it finds was, and how far the page was
+        # scrolled then, by more than we did ourselves since.
+        self.marks, self.scrolled = {}, {}
+
+    def act(self, *words):
+        return (targets.do(self.lease, words[0], [*map(str, words[1:])]) or "").strip()
+
+    def mark(self, what, places, scrolled=None):
+        self.marks[what], self.scrolled[what] = places, scrolled or self.run(SCROLLED)
+
+    def forget(self, what):
+        del self.marks[what], self.scrolled[what]
+
+    def reach(self, element):
+        """Where a finger meets it. If we must scroll to it first, what is
+        marked didn't move by that."""
+        it = {ELEMENT: element}
+        if at := self.run(MET, it):
+            return at
+        across, down = self.run(SCROLLED)
+        before = {what: {n: at for n, *at in self.run(PLACES, what)} for what in self.marks}
+        self.run(BRING, it)
+        now_across, now_down = self.run(SCROLLED)
+        for what, (x, y) in self.scrolled.items():
+            self.scrolled[what] = [x + now_across - across, y + now_down - down]
+        for what, was in before.items():
+            for name, *now in self.run(PLACES, what):
+                if name in was and name in self.marks[what]:
+                    self.marks[what][name] = [m + n - w for m, n, w in zip(self.marks[what][name], now, was[name])]
+        return self.run(MET, it)
+
+    def click(self, element):
+        self.reach(element)
+        super().click(element)
+
+    def finger(self, element, again_ms):
+        if not self.reach(element):
+            raise Refused(NOT_YET[0], "something lies over it")
+        self.tap(element, again_ms)
 
 
 def is_place(at):
@@ -133,6 +294,16 @@ def is_text(text):
         and re.fullmatch(r"[A-Za-z_]\w*", text["secret"]))
 
 
+def is_command(words):
+    return isinstance(words, list) and words and all(isinstance(w, str) and w.strip() for w in words)
+
+
+CHECKS = {
+    "shortened": (lambda v: isinstance(v, str), "a CSS selector"),
+    "over": (lambda v: isinstance(v, str), "a CSS selector"),
+    "console": (lambda v: isinstance(v, list) and all(isinstance(w, str) and w.strip() for w in v), "a list of words, none of them empty"),
+}
+DOES = {"go", "tap", "type", "press", "act", "scroll", "see", "gone", "mark", "before", "after"}
 SHAPES = {
     "name": (lambda v: isinstance(v, str) and v.strip(), "words"),
     "go": (lambda v: isinstance(v, str) and v.startswith("/"), "a path, from /"),
@@ -141,18 +312,34 @@ SHAPES = {
     "type": (is_text, 'text, or { secret = "VARIABLE" }'),
     "into": (is_place, 'words, or { css = "SELECTOR" }'),
     "press": (lambda v: isinstance(v, str) and v in KEYS, f"one of {', '.join(KEYS)}"),
-    "see": (lambda v: isinstance(v, str) and v.strip(), "words"),
+    "see": (is_place, 'words, or { css = "SELECTOR" }'),
+    "gone": (is_place, 'words, or { css = "SELECTOR" }'),
+    "mark": (lambda v: isinstance(v, str) and v.strip(), "a CSS selector"),
+    "in": (lambda v: isinstance(v, str) and v.strip(), "a CSS selector"),
+    "scroll": (lambda v: type(v) is int and v, "pixels, down, or up if below 0"),
+    "act": (lambda v: is_command(v), "a target's action, as a list of words"),
+    "still": (lambda v: isinstance(v, str) and v.strip(), "a CSS selector"),
+    "before": (lambda v: is_command(v), "a command, as a list of words"),
+    "after": (lambda v: is_command(v), "a command, as a list of words"),
+    "full": (lambda v: isinstance(v, bool), "true or false"),
+    "only": (lambda v: is_command(v), "a list of targets' names, * for any letters"),
     "within": (lambda v: type(v) is int and 0 < v <= 600, "seconds, 1 to 600"),
     "apart": (lambda v: isinstance(v, bool), "true or false"),
 }
 
 
 def read(path):
-    """The walk's site and steps, or why it can't be one."""
+    """The walk's site, steps and checks, or why it can't be one."""
     walk = targets.toml(path)
-    site, steps = walk.get("site"), walk.get("step")
-    if {*walk} != {"site", "step"} or not isinstance(site, str) or not steps or not isinstance(steps, list):
-        raise SessionError(f"{path}: a walk is a site and one [[step]] or more, and nothing else")
+    site, steps, checks, ready = map(walk.get, ("site", "step", "checks", "ready"))
+    if (not {"site", "step"} <= {*walk} <= {"site", "step", "checks", "ready"} or not isinstance(site, str)
+            or not isinstance(ready, str | None) or not steps or not isinstance(steps, list)):
+        raise SessionError(f"{path}: a walk is a site and one [[step]] or more, and maybe [checks] and what makes "
+                           "a page ready, in JavaScript, and nothing else")
+    if checks is not None:
+        for key, value in checks.items() if isinstance(checks, dict) else [("checks", checks)]:
+            if key not in CHECKS or not CHECKS[key][0](value):
+                raise SessionError(f"{path}: checks: {key} is " + (CHECKS[key][1] if key in CHECKS else "nothing known"))
     for n, step in enumerate(steps, 1):
         def no(why, n=n):
             raise SessionError(f"{path}: step {n}: {why}")
@@ -170,19 +357,23 @@ def read(path):
                 no(f"no such thing as {key!r}")
             if not SHAPES[key][0](value):
                 no(f"{key} is {SHAPES[key][1]}")
-        if not {"go", "tap", "type", "press", "see"} & {*step}:
+        if not DOES & {*step}:
             no("it does nothing")
         if ("type" in step) != ("into" in step):
             no("type and into need each other")
         if "again" in step and "tap" not in step:
             no("again needs a tap")
+        if "still" in step and "go" in step:
+            no("nothing is still while a page opens")
         if step.get("apart") and "go" not in step:
             no("one apart needs a go of its own")
         if urlsplit(urljoin(site, step.get("go", "")))[:2] != urlsplit(site)[:2]:
             no("go leaves the site")
     if urlsplit(site).scheme not in ("http", "https") or not urlsplit(site).hostname:
         raise SessionError(f"{path}: site is an address, http:// or https://")
-    return site, steps
+    for step in steps if ready else []:
+        step["ready"] = ready
+    return site, steps, checks
 
 
 def until(seconds, attempt):
@@ -197,12 +388,12 @@ def until(seconds, attempt):
         time.sleep(0.25)
 
 
-def the_one(browser, at, what):
+def the_one(browser, at, what, within=None):
     if isinstance(at, dict):
-        found, off, called = browser.css(at["css"]), 0, at["css"]
+        found, off, called = [e[ELEMENT] for e in browser.run(CHOSEN, at["css"], False)], 0, at["css"]
         names = [f"{len(found)} elements"]
     else:
-        found, names, off = browser.run(FIND, at, what)
+        found, names, off = browser.run(FIND, at, what, within)
         found, called = [e[ELEMENT] for e in found], f'"{at}"'
     if len(found) == 1:
         return found[0]
@@ -211,39 +402,178 @@ def the_one(browser, at, what):
     raise Broken(f"{called} is there, but disabled" if off else f"nothing to use is {called}")
 
 
-def tap(browser, step, slow):
-    it = the_one(browser, step["tap"], PRESSED)
-    # The driver's own click is a mouse's, whose place is settled as it comes
-    # down: only a finger's click goes to what has moved there since.
-    if not slow and "again" not in step:
-        return browser.click(it)
-    if not browser.run(REACHED, {ELEMENT: it}):
-        raise Broken("something lies over what's to be tapped")
-    browser.tap(it, step.get("again"))
+def named(value, run):
+    """`value` with this target's own word where it says {run}."""
+    if isinstance(value, str):
+        return value.replace("{run}", run)
+    if isinstance(value, list):
+        return [named(v, run) for v in value]
+    return {k: named(v, run) for k, v in value.items()} if isinstance(value, dict) else value
 
 
-def do(browser, site, step, secrets, slow):
-    within = step.get("within", WITHIN)
+class Commands:
+    """The user's own, run from the walk's folder."""
+
+    def __init__(self, folder):
+        self.folder, self.groups = folder, []
+
+    def run(self, words, seconds):
+        try:
+            code, out, err, group = targets.finish(words, seconds, cwd=self.folder)
+        except subprocess.TimeoutExpired:
+            raise Broken(f"no end to {' '.join(words)} in {seconds} s") from None
+        except OSError as e:
+            raise Broken(f"{words[0]}: {e.strerror}") from None
+        with contextlib.suppress(ProcessLookupError, PermissionError):   # a number with nothing left in it may be another's next
+            os.killpg(group, 0)
+            self.groups.append(group)
+        if code:
+            raise Broken(f"{' '.join(words)}: {(err or out or f'exit {code}').splitlines()[-1]}")
+
+    def end(self):
+        """What they left running in the background."""
+        for group in self.groups:
+            targets.end_group(group)
+
+
+def moved(was, now):
+    far = []
+    for what, at in was.items():
+        if what not in now:
+            far.append(f"\x01{what}\x02 is gone")
+            continue
+        for by, way in zip([b - a for a, b in zip(at, now[what])], (" sideways", "")):
+            if abs(by) > 1:
+                far.append(f"\x01{what}\x02 moved by {round(by)} px{way}")
+    return [f"what should be still isn't: {', '.join(far[:3])}" + (f" and {len(far) - 3} more" if far[3:] else "")
+            ] if far else []
+
+
+def is_ready(browser, ready):
+    if ready and not browser.run(f"return !!({ready})"):
+        raise Broken(f"the page never was ready: {ready}")
+
+
+def do(browser, site, step, secrets, commands, slow):
+    """Take a step, and say what was wrong with it all the same."""
+    within, scope, marks = step.get("within", WITHIN), step.get("in"), browser.marks
+
+    def places(what):
+        """Where they are once they rest, as a scroll or an animation may still run."""
+        before, end = None, time.monotonic() + within
+        while time.monotonic() < end:
+            now = browser.run(PLACES, what)
+            if now and now == before:
+                return {name: at for name, *at in now}
+            before = now
+            time.sleep(0.2)
+        raise Broken(f"{what} never came to rest in {within} s" if before else f"nothing on the page is {what}")
+
+    def tap():
+        it = the_one(browser, step["tap"], PRESSED, scope)
+        # The driver's own click is a mouse's, whose place is settled as it comes
+        # down: only a finger's click goes to what has moved there since.
+        browser.finger(it, step.get("again")) if slow or "again" in step else browser.click(it)
+    if "before" in step:
+        commands.run(step["before"], max(within, 60))
+    still = step.get("still")
+    marked = still in marks
+    if still and not marked:
+        browser.mark(still, places(still))
     if "go" in step:
-        browser.go(urljoin(site, step["go"]), within)
+        opened(browser, urljoin(site, step["go"]), within, step.get("ready"))
     if "tap" in step:
-        until(within, lambda: tap(browser, step, slow))
+        until(within, tap)
     if "type" in step:
         text = step["type"]
 
         def enter():
-            field = the_one(browser, step["into"], FIELD)
+            field = the_one(browser, step["into"], FIELD, scope)
             if isinstance(text, dict) and not browser.is_password(field):
                 raise Broken("a secret goes only into a password field, and this isn't one")
-            browser.type(field, secrets[text["secret"]] if isinstance(text, dict) else text)
+            secret = isinstance(text, dict)
+            browser.type(field, secrets[text["secret"]] if secret else text, secret)
         until(within, enter)
     if "press" in step:
         browser.press(KEYS[step["press"]])
-    if "see" in step:
-        def look():
-            if " ".join(step["see"].split()).lower() not in browser.run(WORDS):
-                raise Broken(f'"{step["see"]}" isn\'t on the page after {within} s')
-        until(within, look)
+    if "act" in step:
+        browser.act(*step["act"])
+    if "scroll" in step:
+        browser.scroll(step["scroll"])
+    for what, there in (("see", True), ("gone", False)):
+        if what in step:
+            until(within, lambda at=step[what], there=there: look(browser, at, there, within))
+    if "after" in step:
+        until(within, lambda: commands.run(step["after"], max(within, 60)))
+    found = []
+    if still:
+        found = moved(marks[still], places(still))
+        if not marked:
+            browser.forget(still)
+    if "mark" in step:
+        browser.mark(step["mark"], places(step["mark"]))
+    return found
+
+
+def opened(browser, url, within, ready):
+    """A page opens at its top, wherever the last one had been scrolled to."""
+    browser.go(url, within)
+    until(within, lambda: is_ready(browser, ready))
+    now = browser.run(SCROLLED) if browser.marks else ()
+    for what, was in browser.marks.items():
+        across, down = (then - at for then, at in zip(browser.scrolled[what], now))
+        browser.mark(what, {n: [x + across, y + down] for n, (x, y) in was.items()}, now)
+
+
+def look(browser, at, there, within):
+    if isinstance(at, dict):
+        found, called = bool(browser.run(CHOSEN, at["css"], True)), at["css"]
+    else:
+        found, called = " ".join(at.split()).lower() in browser.run(WORDS), f'"{at}"'
+    if found != there:
+        wrong = "isn't" if there else "is still"
+        raise Broken(f"{called} {wrong} on the page after {within} s")
+
+
+def heard(browser, checks):
+    errors, deaf = browser.errors()
+    return [f"in the console: {e}" for e in errors if not any(w in e for w in checks.get("console", []))], deaf
+
+
+def covered(browser, checks):
+    found, unseen = browser.run(COVERED, PRESSED, checks.get("over", ""))
+    return found, "not those out of sight, as this browser can't be scrolled there and back" if unseen else None
+
+
+# What a page is looked over for: what's wrong with it, and why that may not be all.
+LOOKS = {
+    "sideways scrolling": lambda b, checks: (b.run(SIDEWAYS), None),
+    "words cut off": lambda b, checks: (b.run(CUT, checks.get("shortened", "")), None),
+    "covered controls": covered,
+    "errors in the console": heard,
+}
+
+
+def look_over(browser, checks):
+    """What is wrong with the page, and what couldn't be looked for."""
+    found, missed = [], []
+    for what, looks in LOOKS.items():
+        try:
+            wrong, why = until(WITHIN, lambda looks=looks: looks(browser, checks))
+            found += wrong
+        except (Broken, Refused) as e:
+            why = str(e)
+        if why:
+            missed.append(f"{what}: {why}")
+    return [*dict.fromkeys(found)], missed
+
+
+def brief(text, secrets):
+    """Shortened only once secrets are out of it: part of one is still telling."""
+    def short(s, most):
+        return s if len(s) <= most else s[:most - 3] + "..."
+    said = secrets.clean(text).split("\n")[0]     # a driver's stack follows
+    return short(re.sub("\x01(.*?)\x02", lambda m: short(m[1], LONG[0]), said), LONG[1])
 
 
 def picture(browser, secrets, path):
@@ -257,24 +587,88 @@ def picture(browser, secrets, path):
     return path.name
 
 
-def one_step(browser, site, step, secrets, path, slow):
-    got, before = {"result": WORKS}, browser.taps
+def one_step(browser, n, site, step, secrets, path, commands, checks, told, slow):
+    """`told` has what this target was already found to have wrong, by the
+    step that found it. What goes wrong in here breaks this step, no more."""
+    got, wrong, missed, taps, lost = {"result": WORKS}, [], [], browser.taps, False
+    marked = {*browser.marks}
     try:
-        do(browser, site, step, secrets, slow)
-    except (Broken, Refused, Silent) as e:
-        got = {"result": BROKEN, "why": str(e), "silent": isinstance(e, Silent)}
-    if not got.get("silent"):
+        wrong = do(browser, site, step, secrets, commands, slow)
+    except targets.Unable as e:
+        got = {"result": NOT_TRIED, "why": str(e)}
+    except Exception as e:
+        got, lost = {"result": BROKEN, "why": because(e)}, isinstance(e, Silent)
+    if got["result"] != WORKS:      # what it marked for itself alone
+        for what in {*browser.marks} - marked:
+            browser.forget(what)
+    # A broken step's page too: its errors may say why, and aren't the next one's.
+    for look in (lambda: look_over(browser, checks) if checks is not None else ([], []),
+                 lambda: lateness(browser, taps, got) if slow else ([], []),
+                 lambda: pictured(browser, secrets, path, got)):
+        if lost:
+            break
         try:
-            got["picture"] = picture(browser, secrets, path)
-            got["title"] = browser.title()
-        except (Broken, Refused, Silent) as e:
-            why = "; ".join(filter(None, [got.get("why"), str(e)]))
-            got |= {"result": BROKEN, "why": why, "silent": isinstance(e, Silent)}
-    if slow and browser.taps > before:
-        got["taps"] = browser.taps - before
-        with contextlib.suppress(Refused, Silent):
-            got["late"] = browser.late()
+            more, unsure = look()
+            wrong += more
+            missed += unsure
+        except Exception as e:
+            if got["result"] != BROKEN:
+                got["result"] = NOT_TRIED if isinstance(e, targets.Unable) else BROKEN
+            lost = isinstance(e, Silent)
+            got["why"] = "; ".join(filter(None, [got.get("why"), because(e)]))
+    if "why" in got:
+        got["why"] = brief(got["why"], secrets)
+    judge(got, n, wrong, missed, told, secrets)
+    if lost:
+        got["silent"] = True
     return got
+
+
+def judge(got, n, wrong, missed, told, secrets):
+    """Tell in step n's result what was found wrong, and what couldn't be looked for."""
+    wrong = [brief(w, secrets) for w in wrong]
+    new, again = [w for w in wrong if w not in told], [w for w in wrong if told.get(w, n) != n]
+    why = new + [f"again, as in step {told[w]}: {w}" for w in again]
+    told.update(dict.fromkeys(new, n))
+    if missed:
+        why.append("not checked: " + "; ".join(missed))
+        got["unchecked"] = True
+    if new:
+        got["fault"] = True     # to be shown at the top
+    if got["result"] in (WORKS, UNSURE):
+        got["result"] = FLAWED if wrong else UNSURE if missed else got["result"]
+    if why:
+        got["why"] = "; ".join([*filter(None, [got.get("why")]), *(brief(w, secrets) for w in why)])
+
+
+def the_rest(browser, checks, n, got, told, secrets):
+    """What the console said once the last step taken had been looked over."""
+    try:
+        wrong, deaf = heard(browser, checks)
+    except Exception as e:
+        wrong, deaf = [], because(e)
+    judge(got, n, wrong, [] if "unchecked" in got or not deaf else [f"errors in the console: {deaf}"], told, secrets)
+
+
+def because(e):
+    return str(e) if isinstance(e, (Broken, Refused, Silent, SessionError)) else f"shotbox itself failed: {e!r}"
+
+
+def lateness(browser, taps, got):
+    if browser.taps == taps:
+        return [], []
+    got["taps"] = browser.taps - taps
+    try:
+        got["late"] = browser.late()
+    except Refused as e:
+        return [], [f"how many taps were late: {e}"]
+    return [], []
+
+
+def pictured(browser, secrets, path, got):
+    got["picture"] = picture(browser, secrets, path)
+    got["title"] = brief(browser.title(), secrets)
+    return [], []
 
 
 @contextlib.contextmanager
@@ -295,34 +689,56 @@ def leased(name, site):
             sys.stderr.write(f"shotbox: {name}: {e}\n")
 
 
-def walk_on(name, number, site, steps, secrets, out, slow):
-    """A target's column: what its browser is, and a result for each step."""
-    results = []
+def left_out(step, name, short):
+    if short and step.get("full"):
+        return "this target takes the short walk"
+    if "only" in step and not any(fnmatch.fnmatchcase(name, p) for p in step["only"]):
+        return f"only for {', '.join(step['only'])}"
 
-    def rest(why):
-        return [{"result": NOT_TRIED, "why": why}] * (len(steps) - len(results))
+
+def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow, column):
+    """Fill a target's column: what its browser is, and a result for each step."""
+    results, told, run = column["results"], {}, f"{tokens.token_hex(3)}{number}"
+    commands = Commands(folder)
+
+    def rest(n, why):
+        results[n:] = [{"result": NOT_TRIED, "why": brief(why, secrets)} for _ in results[n:]]
+    n = last = 0
     try:
         with leased(name, site) as got:
-            browser = Browser(got["webdriver"], got["capabilities"])
+            browser = Leased(got)
+            column["browser"] = browser.name
             try:
                 if slow:
                     browser.slow(slow)
+                if checks is not None:
+                    browser.listen()
                 broken = None
                 for n, step in enumerate(steps, 1):
-                    if broken and not step.get("apart"):
-                        results.append({"result": NOT_TRIED, "why": f"step {broken} broke"})
+                    if why := left_out(step, name, short):
+                        results[n - 1] = {"result": LEFT_OUT, "why": why}
                         continue
-                    results.append(one_step(browser, site, step, secrets, out / f"{n}-{number}.png", slow))
-                    if results[-1]["result"] == BROKEN:
-                        broken = broken or n
-                    if results[-1].pop("silent", False):
-                        return browser.name, results + rest(f"the browser was lost in step {n}")
+                    if broken and not step.get("apart"):
+                        results[n - 1] = {"result": NOT_TRIED, "why": broken}
+                        continue
+                    last = n
+                    result = results[n - 1] = one_step(browser, n, site, named(step, run), secrets,
+                                                       out / f"{n}-{number}.png", commands, checks, told, slow)
+                    if result["result"] in (BROKEN, NOT_TRIED):
+                        broken = f"step {n} " + ("broke" if result["result"] == BROKEN else "couldn't be tried")
+                    elif step.get("apart"):
+                        broken = None
+                    if result.pop("silent", False):
+                        return rest(n, f"the browser was lost in step {n}")
+                if checks is not None and last:
+                    the_rest(browser, checks, last, results[last - 1], told, secrets)
             finally:
                 with contextlib.suppress(Refused, Silent):
                     browser.quit()
-            return browser.name, results
-    except (SessionError, Refused, Silent) as e:
-        return "", results + rest(f"it didn't start: {e}")
+    except Exception as e:
+        rest(n, f"it didn't start: {because(e)}")
+    finally:
+        commands.end()
 
 
 STYLE = """
@@ -336,32 +752,52 @@ a { color: var(--link) } a:focus-visible, .wide:focus-visible { outline: 3px sol
 .card { border: 2px solid var(--bad); border-radius: 10px; padding: 10px 12px } .card.off { border: 2px dashed var(--line) }
 img { display: block; max-width: 100%; border: 1px solid var(--line); margin-top: 8px } .card img { max-height: 420px } td img { max-height: 120px; max-width: 160px }
 .is { display: inline-block; padding: 1px 8px; border-radius: 6px; font-weight: 600; white-space: nowrap; border: 2px solid var(--good); color: var(--good) }
-.is.broken { border-color: var(--bad); background: var(--bad); color: var(--onfore) } .is.off { border: 2px dashed var(--fore); color: var(--fore) }
+.is.broken { border-color: var(--bad); background: var(--bad); color: var(--onfore) } .is.flawed { border-color: var(--bad); color: var(--bad) } .is.off { border: 2px dashed var(--fore); color: var(--fore) }
 .wide { overflow-x: auto } table { border-collapse: collapse; width: 100% }
 th, td { border: 1px solid var(--line); padding: 8px; text-align: left; vertical-align: top; min-width: 130px } thead th { background: var(--card) }
 """
-MARKS = {WORKS: ("works", "&#10003;"), BROKEN: ("broken", "&#10007;"), NOT_TRIED: ("off", "&#8211;")}
+MARKS = {WORKS: ("works", "&#10003;"), UNSURE: ("flawed", "?"), FLAWED: ("flawed", "!"), BROKEN: ("broken", "&#10007;"),
+         NOT_TRIED: ("off", "&#8211;"), LEFT_OUT: ("off", "&#8211;")}
+
+
+def is_(r, what):
+    """A broken step, or one not tried, may have more to it."""
+    return (r["result"] == what or what == UNSURE and "unchecked" in r
+            or what == FLAWED and r["result"] == NOT_TRIED and "fault" in r)
 
 
 def sentence(columns):
     every = [r["result"] for c in columns for r in c["results"]]
     said = []
-    for what in (BROKEN, NOT_TRIED):
-        on = [(c["target"], sum(r["result"] == what for r in c["results"])) for c in columns]
-        if what in every:
-            said.append(f"{every.count(what)} of {len(every)} {what}: "
+    for what in (BROKEN, FLAWED, UNSURE, NOT_TRIED, LEFT_OUT):
+        on = [(c["target"], sum(is_(r, what) for r in c["results"])) for c in columns]
+        if any(n for _, n in on):
+            said.append(f"{sum(n for _, n in on)} of {len(every)} {what}: "
                         + ", ".join(f"{n} on {t}" for t, n in on if n))
+    taken = every.count(WORKS) + every.count(UNSURE)
+    if taken and said and not any(is_(r, what) for c in columns for r in c["results"] for what in (BROKEN, FLAWED)):
+        said.insert(0, f"Nothing wrong found in the {taken} taken")
     return "; ".join(said) or f"All {len(every)} work"
 
 
 def pace(report):
-    if not report["slow_ms"]:
-        return "taps not slowed"
-    tapped = [r for c in report["targets"] for r in c["results"] if "taps" in r]
-    late, told = (sum(r[k] for r in tapped if "late" in r) for k in ("late", "taps"))
-    unknown = sum(r["taps"] for r in tapped) - told
-    return (f"{late} of {told} taps met a page kept busy for {report['slow_ms']} ms"
-            + (f", not known for {unknown} more" if unknown else ""))
+    said = []
+    for ms in dict.fromkeys(c["slow_ms"] for c in report["targets"]):
+        tapped = [r for c in report["targets"] if c["slow_ms"] == ms for r in c["results"] if "taps" in r]
+        late, told = (sum(r[k] for r in tapped if "late" in r) for k in ("late", "taps"))
+        unknown = sum(r["taps"] for r in tapped) - told
+        on = "" if len({c["slow_ms"] for c in report["targets"]}) == 1 else " on " + ", ".join(
+            c["target"] for c in report["targets"] if c["slow_ms"] == ms)
+        said.append((f"{late} of {told} taps met a page kept busy for {ms} ms" + (f", not known for {unknown} more" if unknown else "") if ms else "taps not slowed") + on)
+    return "; ".join(said)
+
+
+def looked(report):
+    not_ = [c["target"] for c in report["targets"] if not c["looked_over"]]
+    if not not_:
+        some = any("unchecked" in r for c in report["targets"] for r in c["results"])
+        return f"each page looked over for {', '.join(LOOKS)}" + (", but where a step says not checked" if some else "")
+    return "pages not looked over, as the walk has no [checks]" + (f": {', '.join(not_)}" if len(not_) < len(report["targets"]) else "")
 
 
 def html(report):
@@ -386,11 +822,18 @@ def html(report):
         f'<section class="card"><h3>{n}. {escape(step)} <small>on {c["target"]}</small></h3>'
         f"{mark(r)}{why(r)}{title(r)}{pic(r, step, c['target'])}</section>"
         for n, step in enumerate(steps, 1) for c in columns
-        for r in [c["results"][n - 1]] if r["result"] == BROKEN)
+        for r in [c["results"][n - 1]] if r["result"] == BROKEN or "fault" in r)
     unstarted = "\n".join(
         f'<section class="card off"><h3>All of {c["target"]}</h3>{mark(r)}{why(r)}</section>'
-        for c in columns for r in c["results"][:1] if r["result"] == NOT_TRIED)
-    head = "".join(f'<th scope="col">{c["target"]}<br><small>{escape(c["browser"])}</small></th>'
+        for c in columns for r in c["results"][:1] if all(r["result"] == NOT_TRIED for r in c["results"]))
+    skipped = []
+    for c in columns:
+        by = {}
+        for n, r in enumerate(c["results"], 1):
+            if r["result"] in (UNSURE, NOT_TRIED, LEFT_OUT):
+                by.setdefault(r["why"], []).append(str(n))
+        skipped += [f"<li>{c['target']}: step{'s' * (len(n) > 1)} {', '.join(n)}: {escape(w)}</li>" for w, n in by.items()]
+    head = "".join(f'<th scope="col">{c["target"]}<br><small>{escape(c["browser"])}<br>{c["date"]}</small></th>'
                    for c in columns)
     rows = "\n".join(
         f'<tr><th scope="row">{n}. {escape(step)}</th>' + "".join(
@@ -409,9 +852,11 @@ def html(report):
 <style>{STYLE}</style>
 </head>
 <body>
-<header><h1>{report["summary"]}</h1><p><small>{escape(report["walk"])}, {report["date"]}, {pace(report)}</small></p></header>
+<header><h1>{report["summary"]}</h1><p><small>{escape(report["walk"])}, {escape(report["site"])}, {", ".join(dict.fromkeys(c["date"] for c in columns))}, {pace(report)}, {looked(report)}</small></p>
+{"".join(f"<p>{escape(n)}</p>" for n in report.get("notes", []))}</header>
 <main>
 {problems if broken or unstarted else ""}
+{f"<h2>Not tried, or not all checked</h2><ul>{''.join(skipped)}</ul>" if skipped else ""}
 <h2>Every step</h2>
 <div class="wide" tabindex="0" role="region" aria-label="Every step, on every target">
 <table><thead><tr><th scope="col">Step</th>{head}</tr></thead><tbody>
@@ -423,37 +868,85 @@ def html(report):
 """
 
 
+def folder(out):
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        if any(out.iterdir()):
+            raise SessionError(f"{out} isn't empty")
+    except OSError as e:
+        raise SessionError(f"{out}: {e.strerror}") from None
+
+
+def tell(report, out):
+    (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    (out / "index.html").write_bytes(html(report).encode("utf-8", "replace"))
+    print(f"{report['summary']} ({pace(report)}; {looked(report)})\n{out / 'index.html'}")
+    def any_(*what):
+        return any(is_(r, w) for c in report["targets"] for r in c["results"] for w in what)
+    return 1 if any_(BROKEN, FLAWED) else 2 if any_(UNSURE, NOT_TRIED) else 0
+
+
+def joined(a):
+    """One page of walks of the same steps, taken on several machines."""
+    reports = []
+    for one in a.join:
+        try:
+            reports.append(json.loads((one / "results.json").read_text()))
+        except (OSError, ValueError) as e:
+            raise SessionError(f"{one}: no walk's results: {e}") from None
+    first = reports[0]
+    for what in ("steps", "site", "does"):
+        if any(what not in r or r[what] != first[what] for r in reports):
+            raise SessionError(f"these walks aren't of the same {'site' if what == 'site' else 'steps and checks'}")
+    names = [c["target"] for r in reports for c in r["targets"]]
+    if len({*names}) < len(names):
+        raise SessionError("a target is in two of these walks")
+    folder(a.out)
+    for n, (one, report) in enumerate(zip(a.join, reports), 1):
+        for r in (r for c in report["targets"] for r in c["results"] if "picture" in r):
+            was, r["picture"] = Path(r["picture"]).name, f"{n}-{Path(r['picture']).name}"
+            try:
+                shutil.copyfile(one / was, a.out / r["picture"])
+            except OSError as e:
+                del r["picture"]
+                r |= {"result": UNSURE if r["result"] == WORKS else r["result"], "unchecked": True,
+                      "why": "; ".join(filter(None, [r.get("why"), f"its picture is lost: {e.strerror}"]))}
+    columns = [c for r in reports for c in r["targets"]]
+    notes = [*dict.fromkeys(n for r in [*reports, {"notes": a.note}] for n in r.get("notes", []))]
+    return tell({k: first[k] for k in ("walk", "site", "steps", "does")} | {"notes": notes,
+                 "summary": sentence(columns), "targets": columns}, a.out)
+
+
 def run(a, secrets):
-    site, steps = read(a.walk)
+    if a.join:
+        if a.walk or a.on:
+            raise SessionError("--join takes the results of walks, and walks nothing itself")
+        return joined(a)
+    if not (a.walk and a.on):
+        raise SessionError("a walk needs a WALK.toml and an --on or a --short, or a --join")
+    shorts, a.on = {n for n, short in a.on if short}, [n for n, _ in a.on]
+    site, steps, checks = read(a.walk)
     if len({*a.on}) < len(a.on):
         raise SessionError("each target is walked once")
     for name in a.on:
         if not re.fullmatch(r"\w[\w-]*", name):
             raise SessionError(f"no target {name!r}")
+        if all(left_out(step, name, name in shorts) for step in steps):
+            raise SessionError(f"{name} would take no step of it")
     for step in steps:
         if isinstance(step.get("type"), dict):
             secrets.read(step["type"]["secret"])
-    try:
-        a.out.mkdir(parents=True, exist_ok=True)
-        if any(a.out.iterdir()):
-            raise SessionError(f"{a.out} isn't empty")
-    except OSError as e:
-        raise SessionError(f"{a.out}: {e.strerror}") from None
-    columns = []
-    for number, name in enumerate(a.on, 1):
-        browser, results = walk_on(name, number, site, steps, secrets, a.out, a.slow)
-        columns.append({"target": name, "browser": browser, "results": results})
-    report = secrets.clean({"walk": a.walk.stem, "date": time.strftime("%Y-%m-%d %H:%M %Z"),
-                            "summary": sentence(columns), "slow_ms": a.slow,
-                            "steps": [s["name"] for s in steps],
-                            "targets": columns})
-    for r in (r for c in report["targets"] for r in c["results"] if "why" in r):
-        r["why"] = r["why"].split("\n")[0]      # a driver's stack follows
-    (a.out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
-    (a.out / "index.html").write_text(html(report), encoding="utf-8")
-    print(f"{report['summary']} ({pace(report)})\n{a.out / 'index.html'}")
-    every = [r["result"] for c in columns for r in c["results"]]
-    return 1 if BROKEN in every else 2 if NOT_TRIED in every else 0
+    folder(a.out)
+    columns = [{"target": name, "browser": "", "date": "", "slow_ms": a.slow, "looked_over": checks is not None,
+                "results": [{"result": NOT_TRIED, "why": "the walk was cut short before it"} for _ in steps]}
+               for name in a.on]
+    with contextlib.suppress(KeyboardInterrupt, SystemExit):
+        for number, column in enumerate(columns, 1):
+            column["date"] = time.strftime("%Y-%m-%d %H:%M %Z")
+            walk_on(column["target"], number, site, steps, secrets, a.out, a.walk.resolve().parent, checks,
+                    column["target"] in shorts, a.slow, column)
+    return tell(secrets.clean({"walk": a.walk.stem, "site": site, "does": [steps, checks], "notes": a.note, "summary": sentence(columns),
+                               "steps": [s["name"] for s in steps], "targets": columns}), a.out)
 
 
 def busy_ms(text):
@@ -465,11 +958,17 @@ def busy_ms(text):
 def main(argv):
     p = argparse.ArgumentParser(prog="shotbox walk", description="Take the same steps in each "
                                 "target's browser, and make one page of how it went: docs/walk.md.",
-                                epilog="Exits 0 if all works, 1 if anything is broken, 2 if "
-                                "anything wasn't tried for another reason.")
-    p.add_argument("walk", type=Path, metavar="WALK.toml")
-    p.add_argument("--on", action="append", required=True, metavar="TARGET",
+                                epilog="Exits 0 if all works, 1 if anything is broken or wrong, 2 if "
+                                "anything wasn't tried, or not all of it was checked.")
+    p.add_argument("walk", type=Path, metavar="WALK.toml", nargs="?")
+    p.add_argument("--on", action="append", type=lambda n: (n, False), metavar="TARGET",
                    help="a target of the config's (repeatable)")
+    p.add_argument("--short", action="append", dest="on", type=lambda n: (n, True), metavar="TARGET",
+                   help="the same, without the steps marked full")
+    p.add_argument("--join", action="append", type=Path, metavar="DIR",
+                   help="instead of walking, make one page of the --out folders of walks of the same steps")
+    p.add_argument("--note", action="append", default=[], metavar="TEXT",
+                   help="words for the top of the page: what was walked, or how it was set up (repeatable)")
     p.add_argument("--out", type=Path, required=True, metavar="DIR", help="a new or empty folder")
     p.add_argument("--slow", type=busy_ms, nargs="?", const=SLOW_MS, default=0, metavar="MS",
                    help=f"keep the page busy for so long at each tap, as a slow phone is ({SLOW_MS}); "

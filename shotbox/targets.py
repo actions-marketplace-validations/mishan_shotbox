@@ -31,15 +31,43 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from .session import SessionError, in_network, own_network
 
 KINDS = {"android": "shotbox.android:Android", "webdriver": "shotbox.webdriver:Running"}
 UNSUPPORTED = 77    # what automake's tests, and others since, exit with to be skipped
+
+
+def finish(words, seconds, **how):
+    """Run it to its end: its exit code and what it said. It and all it
+    started end with a run that's cut short; else what it left behind stays,
+    in the process group of the number that's returned too."""
+    with tempfile.TemporaryFile("w+", errors="replace") as out, tempfile.TemporaryFile("w+", errors="replace") as err:
+        # Not pipes, which something left behind would hold open.
+        proc = subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=out, stderr=err, start_new_session=True, **how)
+        try:
+            code = proc.wait(seconds)
+        except BaseException:
+            end_group(proc.pid)
+            proc.wait()
+            raise
+        for said in (out, err):
+            said.seek(0)
+        return code, out.read().strip(), err.read().strip(), proc.pid
+
+
+def end_group(number):
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(number, signal.SIGKILL)
+
+
+class Unable(SessionError):
+    """What a target can't do, here or at all, which is no fault of what is tested."""
 
 
 def home(kind, default):
@@ -497,18 +525,24 @@ def down(a):
     return 0
 
 
-def act(a):
-    db = database()
-    row = db.execute("SELECT * FROM leases WHERE id = ?", (a.lease,)).fetchone()
-    if row is None or not row["info"] or not on(a.lease):
-        raise SessionError(f"no lease {a.lease}, or it has ended")
+def do(lease, action, args):
+    """What the target says to it, or Unable."""
+    row = database().execute("SELECT * FROM leases WHERE id = ?", (lease,)).fetchone()
+    if row is None or not row["info"] or not on(lease):
+        raise SessionError(f"no lease {lease}, or it has ended")
     lease = Lease(row)
     kind = adapter(row["target"], lease.asked["config"])
-    if a.action not in kind.actions:
-        sys.stderr.write(f"shotbox: {row['target']} doesn't support {a.action}, only "
-                         f"{', '.join(sorted(kind.actions))}\n")
+    if action not in kind.actions:
+        raise Unable(f"{row['target']} doesn't support {action}, only {', '.join(sorted(kind.actions))}")
+    return kind.act(lease, json.loads(row["info"]), action, args)
+
+
+def act(a):
+    try:
+        said = do(a.lease, a.action, a.args)
+    except Unable as e:
+        sys.stderr.write(f"shotbox: {e}\n")
         return UNSUPPORTED
-    said = kind.act(lease, json.loads(row["info"]), a.action, a.args)
     if said:
         print(said)
     return 0

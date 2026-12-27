@@ -31,6 +31,11 @@
   already running. [docs/walk.md](docs/walk.md). `--slow` keeps the page busy
   as each tap begins, as a slow phone is, in Chrome, and a step's `again`
   taps twice with a set gap.
+- A walk's `[checks]` look each page over for sideways scrolling, words cut
+  off, covered controls and console errors. Its steps can run a command
+  before or after, scroll, wait for something to go, look inside one part of the
+  page, and hold things still. `--short` leaves out the steps marked `full`,
+  and `--join` makes one page of walks taken on several machines.
 
 - `shotbox-flows FLOW.yaml --shots DIR --check` and `checkFlow()` in the
   Node package check a flow file, a feature's screens and the ways between
