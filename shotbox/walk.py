@@ -2,10 +2,8 @@
 what came of it. docs/walk.md."""
 
 import argparse
-import base64
 import contextlib
 import fnmatch
-import hashlib
 import io
 import json
 import os
@@ -21,6 +19,8 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 from . import leftover, targets
+from .options import Parser
+from .page import STYLE, fresh, shell
 from .session import SessionError
 from .webdriver import ELEMENT, LOOPBACK, Browser, Refused, Silent
 
@@ -833,22 +833,7 @@ def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow
         rest(n, f"it didn't start: {because(e)}")
 
 
-STYLE = """
-:root { color-scheme: light dark; --back: #fff; --fore: #1c1c1e; --soft: #56565c; --card: #f3f3f5; --line: #85858c; --link: #0a56b8; --bad: #a61b1b; --good: #17652f; --onfore: #fff }
-@media (prefers-color-scheme: dark) { :root { --back: #131315; --fore: #ececef; --soft: #aeaeb6; --card: #212124; --line: #7c7c85; --link: #86b7ff; --bad: #ff9c94; --good: #86d99c; --onfore: #131315 } }
-* { box-sizing: border-box }
-body { margin: 0 auto; max-width: 1500px; padding: 12px; font: 1rem/1.45 system-ui, sans-serif; color: var(--fore); background: var(--back); overflow-wrap: anywhere }
-h1 { font-size: 1.4rem; line-height: 1.2; margin: 4px 0 8px } h2 { font-size: 1.15rem; margin: 18px 0 8px } h3 { font-size: 1rem; margin: 0 } p { margin: 6px 0 }
-a { color: var(--link) } a:focus-visible, .wide:focus-visible { outline: 3px solid var(--link); outline-offset: 2px } small { color: var(--soft); font-size: .875rem; font-weight: 400 }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 12px }
-.card { border: 2px solid var(--bad); border-radius: 10px; padding: 10px 12px } .card.off { border: 2px dashed var(--line) }
-img { display: block; max-width: 100%; border: 1px solid var(--line); margin-top: 8px } .card img { max-height: 420px } td img { max-height: 120px; max-width: 160px }
-.is { display: inline-block; padding: 1px 8px; border-radius: 6px; font-weight: 600; white-space: nowrap; border: 2px solid var(--good); color: var(--good) }
-.is.broken { border-color: var(--bad); background: var(--bad); color: var(--onfore) } .is.flawed { border-color: var(--bad); color: var(--bad) } .is.off { border: 2px dashed var(--fore); color: var(--fore) }
-.wide { overflow-x: auto } table { border-collapse: collapse; width: 100% }
-th, td { border: 1px solid var(--line); padding: 8px; text-align: left; vertical-align: top; min-width: 130px } thead th { background: var(--card) }
-"""
-MARKS = {WORKS: ("works", "&#10003;"), UNSURE: ("flawed", "?"), FLAWED: ("flawed", "!"), BROKEN: ("broken", "&#10007;"),
+MARKS = {WORKS: ("works", "&#10003;"), UNSURE: ("major", "?"), FLAWED: ("major", "!"), BROKEN: ("broken", "&#10007;"),
          NOT_TRIED: ("off", "&#8211;"), LEFT_OUT: ("off", "&#8211;")}
 
 
@@ -935,19 +920,8 @@ def html(report):
             f"<td>{mark(r)}{why(r)}{pic(r, step, c['target'])}</td>"
             for c in columns for r in [c["results"][n - 1]]) + "</tr>"
         for n, step in enumerate(steps, 1))
-    digest = base64.b64encode(hashlib.sha256(STYLE.encode()).digest()).decode()
     problems = f'<h2>Problems</h2><div class="cards">{broken}{unstarted}</div>'
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'sha256-{digest}'; base-uri 'none'; form-action 'none'">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(report["walk"])}: {report["summary"]}</title>
-<style>{STYLE}</style>
-</head>
-<body>
-<header><h1>{report["summary"]}</h1><p><small>{escape(report["walk"])}, {escape(report["site"])}, {", ".join(dict.fromkeys(c["date"] for c in columns))}, {pace(report)}, {looked(report)}</small></p>
+    return shell(f'{escape(report["walk"])}: {report["summary"]}', STYLE, f"""<header><h1>{report["summary"]}</h1><p><small>{escape(report["walk"])}, {escape(report["site"])}, {", ".join(dict.fromkeys(c["date"] for c in columns))}, {pace(report)}, {looked(report)}</small></p>
 {"".join(f"<p>{escape(n)}</p>" for n in [*([f"Built from {report['build']}"] if report["build"] else []), *report["notes"]])}</header>
 <main>
 {problems if broken or unstarted else ""}
@@ -957,19 +931,7 @@ def html(report):
 <table><thead><tr><th scope="col">Step</th>{head}</tr></thead><tbody>
 {rows}
 </tbody></table></div>
-</main>
-</body>
-</html>
-"""
-
-
-def folder(out):
-    try:
-        out.mkdir(parents=True, exist_ok=True)
-        if any(out.iterdir()):
-            raise SessionError(f"{out} isn't empty")
-    except OSError as e:
-        raise SessionError(f"{out}: {e.strerror}") from None
+</main>""")
 
 
 def tell(report, out):
@@ -996,7 +958,7 @@ def joined(a):
     names = [c["target"] for r in reports for c in r["targets"]] + [*map(proper, a.lost)]
     if len({*names}) < len(names):
         raise SessionError("a target is in two of these walks")
-    folder(a.out)
+    fresh(a.out)
     for n, (one, report) in enumerate(zip(a.join, reports), 1):
         for r in (r for c in report["targets"] for r in c["results"] if "picture" in r):
             was, r["picture"] = Path(r["picture"]).name, f"{n}-{Path(r['picture']).name}"
@@ -1043,7 +1005,7 @@ def run(a, secrets):
     for step in steps:
         if isinstance(step.get("type"), dict):
             secrets.read(step["type"]["secret"])
-    folder(a.out)
+    fresh(a.out)
     columns = [column(name, len(steps), "the walk was cut short before it", slow_ms=a.slow, looked_over=checks is not None) for name in a.on]
     with contextlib.suppress(KeyboardInterrupt, SystemExit):
         for number, one in enumerate(columns, 1):
@@ -1062,10 +1024,10 @@ def busy_ms(text):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="shotbox walk", description="Take the same steps in each "
-                                "target's browser, and make one page of how it went: docs/walk.md.",
-                                epilog="Exits 0 if all works, 1 if anything is broken or wrong, 2 if "
-                                "anything wasn't tried, or not all of it was checked.")
+    p = Parser(prog="shotbox walk", description="Take the same steps in each "
+               "target's browser, and make one page of how it went: docs/walk.md.",
+               epilog="Exits 0 if all works, 1 if anything is broken or wrong, 2 if "
+               "anything wasn't tried, or not all of it was checked.")
     p.add_argument("walk", type=Path, metavar="WALK.toml", nargs="?")
     p.add_argument("--on", action="append", type=lambda n: (n, False), metavar="TARGET",
                    help="a target of the config's (repeatable)")

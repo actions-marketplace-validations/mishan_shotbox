@@ -124,6 +124,18 @@ case $out in
   *) fail "the environment leaked: $out" ;;
 esac
 case $out in D=:0*) fail "DISPLAY is ours" ;; *) ok "a display of its own" ;; esac
+# An unknown option names the likely one, a subcommand's own too, and none
+# where nothing's like it.
+near() { want=$1; shift; set +e; "$sb" "$@" > /dev/null 2> "$tmp/err"; st=$?; set -e
+  [ $st = 2 ] && [ "$(tail -n 1 "$tmp/err")" = "$want" ] && ok "unknown option: $want" \
+    || fail "unknown option ($st), not [$want]: $(tail -n 1 "$tmp/err")"; }
+near "shotbox start: error: unrecognized arguments: --size 800x700 (did you mean --screen?)" start --size 800x700
+near "shotbox shoot: error: unrecognized arguments: --geometry=9x9 --windwo (did you mean --screen, --window?)" \
+  shoot "$tmp/x.png" --geometry=9x9 --windwo -- true
+near "shotbox a11y tabwalk: error: unrecognized arguments: --visble (did you mean --visible?)" a11y tabwalk --visble
+near "shotbox wait: error: unrecognized arguments: --timeot=3 (did you mean --timeout?)" wait window x --timeot=3
+near "shotbox exec: error: unrecognized arguments: --size 9x9" exec --size 9x9 -- true
+near "shotbox run: error: unrecognized arguments: --font x" run --font x -- true
 # A TMPDIR too long for the session's sockets, said before anything starts.
 long=$tmp/$(printf 'x%.0s' $(seq 45)); mkdir "$long"
 set +e; TMPDIR=$long "$sb" run -- true 2> "$tmp/err"; st=$?; set -e
@@ -288,7 +300,7 @@ set +e; python3 "$here/usage_test.py" > "$tmp/usage.log" 2>&1; st=$?; set -e
 cat "$tmp/usage.log"
 fails=$((fails + $(grep -c '^FAIL' "$tmp/usage.log" || true)))
 [ $st = 0 ] || grep -q "^FAIL" "$tmp/usage.log" || fail "usage_test.py: status $st"
-for t in targets_test walk_test android_target_test; do
+for t in targets_test walk_test findings_test android_target_test; do
   set +e; python3 "$here/$t.py" > "$tmp/$t.log" 2>&1; st=$?; set -e
   cat "$tmp/$t.log"
   fails=$((fails + $(grep -c '^FAIL' "$tmp/$t.log" || true)))
@@ -648,6 +660,16 @@ full=$(identify -format %wx%h "$tmp/full.png"); cells=$(identify -format %wx%h "
   || { fail "term --shoot --redact"; cat "$tmp/tred2.err"; }
 set +e; "$sb" term --env A=b -- true 2>/dev/null; st=$?; set -e
 [ $st = 2 ] && ok "term takes session options only with --shoot" || fail "term --env: status $st"
+# TERM is the terminal's own, whatever shotbox was started from, but for one
+# asked for with --env.
+terms() { log=$1; shift
+  TERM=screen "$sb" term --shoot "$tmp/kind.png" --size 40x4 --log "$log" --when 'T=.*\.' "$@" -- \
+    sh -c 'echo "T=$TERM."' >/dev/null; grep -ao 'T=[a-z0-9-]*\.' "$log" || true; }
+own=$(terms "$tmp/kind.log"); set=$(terms "$tmp/kind2.log" --env TERM=linux)
+passed=$(terms "$tmp/kind3.log" --pass TERM)
+[ "$own" = T=xterm-256color. ] && [ "$set" = T=linux. ] && [ "$passed" = T=screen. ] \
+  && ok "term: TERM is its terminal's, but with --env or --pass" \
+  || fail "term: TERM [$own], with --env TERM=linux [$set], with --pass TERM [$passed]"
 # The session options reach the session term --shoot starts: only loopback
 # on its network, what it used written, and the machine's devices seen with
 # --no-sandbox.
@@ -1097,17 +1119,18 @@ set +e; "$sb" run -- "$sb" play "$tmp/play-kept" > /dev/null 2> "$tmp/play-kept.
   || { fail "play, flicker --from ($st)"; cat "$tmp/play-kept.err"; }
 
 # chords LOG [SESSION OPTIONS]: Shift in a chord, into cat in a terminal:
-# the symbol on the key's shifted level, as on a keyboard (A, !, +), and
-# Shift+Tab as the terminal's back-tab, ESC [ Z.
+# the symbol on the key's shifted level, as on a keyboard (A, !, +), a
+# symbol by its X11 name (!, @, ?), and Shift+Tab as the terminal's
+# back-tab, ESC [ Z.
 chords() {
   log=$1; shift
   "$sb" run "$@" -- sh -c "
     '$sb' term --size 40x6 --log '$log' -- sh -c cat & t=\$!
     '$sb' wait window shotbox-term && '$sb' wait stable --window shotbox-term &&
     '$sb' click 20 20 --window shotbox-term &&
-    '$sb' key shift+a shift+1 plus shift+Tab Return
+    '$sb' key shift+a shift+1 plus exclam at question shift+Tab Return
     st=\$?; sleep 0.5; kill \$t 2>/dev/null; exit \$st" \
-    && grep -aq 'A!+' "$log" && grep -aq "$(printf '\033')\[Z" "$log"
+    && grep -aq 'A!+!@?' "$log" && grep -aq "$(printf '\033')\[Z" "$log"
 }
 
 # held LOG [SESSION OPTIONS]: keys and a button held for a while, into
@@ -1128,6 +1151,27 @@ held_for() {
   awk '$2 == "a" && !($1 in t) { t[$1] = $3 } END { printf "%d", (t["release"] - t["press"]) * 100 }' "$1"
 }
 want_held="+button1 -button1 +a +d -d -a +button1 -button1 "
+# How long the first click in LOG, a plain one, was held, in ms.
+clicked() {
+  awk '$2 == "button1" && !($1 in t) { t[$1] = $4 } END { printf "%d", t["release"] - t["press"] }' "$1"
+}
+# again LOG [SESSION OPTIONS]: a key pressed again, in one process, every
+# way: twice, typed twice, by its shifted symbol, after a hold, after
+# --up, after another key's --up, and Shift; prints the least time, in ms, from a key let go to that key, by
+# its keycode, pressed again: SDL on X11 takes under 2 ms for a repeat.
+again() {
+  log=$1; shift
+  : > "$log"
+  "$sb" run "$@" -- sh -c "'$here/held.py' held '$log' &
+    '$sb' wait window held && '$sb' wait stable --window held &&
+    printf '%s\n' 'click 50 50 --window held' 'key b b' 'type cc' 'type aA' 'key --hold 0.1 d' 'key d' \
+      'key --down e' 'key --up e' 'key e' \
+      'key --down f' 'key --down g' 'key --up f' 'key --up g' 'key --down f' 'key --up f' \
+      'key shift' 'key shift+h' 'key shift+i' | '$sb' play - && sleep 0.3" || return 1
+  awk '$1 == "release" { up[$5] = $4; n++ }
+    $1 == "press" && ($5 in up) && (gap == "" || $4 - up[$5] < gap) { gap = $4 - up[$5] }
+    END { printf "%d %d", n, gap }' "$log"
+}
 
 # Input: a click for focus, typed text with shifted symbols, and chords.
 "$sb" run -- sh -c "
@@ -1138,12 +1182,16 @@ want_held="+button1 -button1 +a +d -d -a +button1 -button1 "
   st=\$?; sleep 0.5; kill \$t 2>/dev/null; exit \$st" \
   && grep -aq 'Hi, you! 1+1=2 ~/a_b <x>' "$tmp/input.log" \
   && ok "click, type and key reach the program" || fail "input"
-chords "$tmp/chords.log" && ok "shift in a chord: the shifted symbol, and back-tab" \
+chords "$tmp/chords.log" && ok "shift in a chord: the shifted symbol, and back-tab; symbols by X11 name" \
   || fail "shift chords"
 got=$(held "$tmp/held.log")
-[ "$got" = "$want_held" ] && [ "$(held_for "$tmp/held.log")" -ge 35 ] \
-  && ok "key and click --hold: held together, let go last first" \
-  || fail "hold: $got(a for $(held_for "$tmp/held.log")0 ms)"
+click=$(clicked "$tmp/held.log")
+[ "$got" = "$want_held" ] && [ "$(held_for "$tmp/held.log")" -ge 35 ] && [ "$click" -ge 40 ] \
+  && ok "key and click --hold: held together, let go last first; a plain click held 40 ms or more" \
+  || fail "hold: $got(a for $(held_for "$tmp/held.log")0 ms, click $click ms)"
+got=$(again "$tmp/again.log")
+[ "${got% *}" -ge 9 ] && [ "${got#* }" -ge 10 ] && ok "a key let go isn't pressed again for 10 ms, however it's pressed" \
+  || fail "again: of $got (releases, least ms): $(tr '\n' ' ' < "$tmp/again.log")"
 # down LOG [SESSION OPTIONS]: --down and --up, a key left down between two
 # commands: X11's server keeps it, and on Wayland the session's keyboard;
 # and Shift left down alone shifts the next command's key.
@@ -2787,8 +2835,13 @@ if command -v sway >/dev/null && command -v grim >/dev/null; then
   chords "$tmp/wl-chords.log" --wayland \
     && ok "wayland: shift in a chord: the shifted symbol, and back-tab" || fail "wayland: shift chords"
   got=$(held "$tmp/wl-held.log" --wayland)
-  [ "$got" = "$want_held" ] && [ "$(held_for "$tmp/wl-held.log")" -ge 35 ] \
-    && ok "wayland: key and click --hold" || fail "wayland: hold: $got(a for $(held_for "$tmp/wl-held.log")0 ms)"
+  click=$(clicked "$tmp/wl-held.log")
+  [ "$got" = "$want_held" ] && [ "$(held_for "$tmp/wl-held.log")" -ge 35 ] && [ "$click" -ge 40 ] \
+    && ok "wayland: key and click --hold; a plain click held 40 ms or more" \
+    || fail "wayland: hold: $got(a for $(held_for "$tmp/wl-held.log")0 ms, click $click ms)"
+  got=$(again "$tmp/wl-again.log" --wayland)
+  [ "${got% *}" -ge 9 ] && [ "${got#* }" -ge 10 ] && ok "wayland: a key let go isn't pressed again for 10 ms, however it's pressed" \
+    || fail "wayland: again: of $got (releases, least ms): $(tr '\n' ' ' < "$tmp/wl-again.log")"
   down "$tmp/wl-down.log" --wayland && ok "wayland: key --down, then --up: held between commands, Shift alone too" \
     || fail "wayland: --down, --up: $(tr '\n' ' ' < "$tmp/wl-down.log")"
   set +e; "$sb" run --wayland -- "$sb" click 1 1 --down 2> "$tmp/err"; st=$?; set -e

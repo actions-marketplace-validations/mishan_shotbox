@@ -25,9 +25,9 @@ kind = "android"
 sdk = "/opt/android-sdk"                    # with platform-tools, emulator and the image
 image = "android-37.2/google_apis/x86_64"   # under the SDK's system-images
 chromedriver = "/opt/chromedriver"          # of the image's Chrome's major version
-memory_gb = 6      # refuse to start with less free (default 6)
-ram_mb = 4096      # the phone's own (default 4096)
-cores = 4
+memory_gb = 4      # refuse to start with less free (default 4)
+ram_mb = 2048      # the phone's own (default 2048)
+cores = 3
 ```
 
 It needs Python 3.11, the user's systemd, bubblewrap, nftables and `/dev/kvm`. The

@@ -244,7 +244,8 @@ says (`--env SHOTBOX_FAILED=...`).
 ## key, type, click, move, scroll, drag, park and focus
 
 Inside, `shotbox key CHORD...` presses keys (`ctrl+comma`, `Return`,
-`alt+shift+Tab`, a modifier alone: `shift`), `shotbox type TEXT` types
+`alt+shift+Tab`, a modifier alone: `shift`; a symbol as itself, `'!'`,
+or by its X11 name, `exclam`, which needs no quoting), `shotbox type TEXT` types
 ASCII text, and `shotbox click X Y`, `shotbox move X Y`, `shotbox scroll
 X Y DY [DX]` and `shotbox drag X1 Y1 X2 Y2` work the pointer, at a point on the screen or, with `--window
 RE`, inside a window (`click --button 3`, `--double`). `scroll` turns the
@@ -294,8 +295,12 @@ passes. `wait node` and `wait window` say what came of it.
 ## Holding keys and buttons
 
 Keys and buttons can be held, for games and for anything that reacts to
-how long they're down. `shotbox key --hold SECS CHORD...` presses the
-chords together, keeps them down that long, and lets go, last first;
+how long they're down. A plain click holds its button 50 ms, as a hand
+does, since a touch interface's press recognizer ignores a shorter one;
+`--hold 0` is an instant click. A key let go is pressed again, however
+it's pressed, `a` then `A` too, 20 ms later at the soonest, since SDL on
+X11 takes the two for the key repeating. `shotbox key --hold SECS
+CHORD...` presses the chords together, keeps them down that long, and lets go, last first;
 `shotbox click X Y --hold SECS` does that with a button. To hold one while
 doing something else, run it in the background: `shotbox key --hold 2 w &
 shotbox click 300 200 --hold 1`. `--down` presses and leaves it down,
@@ -557,6 +562,8 @@ named `shotbox-term`.
 - `--log FILE` keeps every byte the program wrote, escape codes and all
   (via `script`, whose first line is its own header). Colors are hard to
   judge in a picture and easy to grep in the log.
+- `TERM` is `xterm-256color`, what VTE is, whatever terminal you start it
+  from; `--shoot` takes `--env TERM=NAME` or `--pass TERM` for another.
 
 ```
 shotbox term --shoot irssi.png --scheme dark.json --size 88x24 \
@@ -689,6 +696,11 @@ A clean phone's browser, on a lease, for a WebDriver test:
 
 The same steps in each target's browser, and one page of how they went:
 [walk.md](walk.md).
+
+## findings
+
+What testing found, checked for completeness and made one page:
+[findings.md](findings.md).
 
 ## Session options
 

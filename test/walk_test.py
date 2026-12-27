@@ -453,17 +453,6 @@ def by_hand(b, driver):
     got = b.walk([{"name": "Hang", "go": "/hand", "act": ["hang"]}], "phone", "blind", "mute")
     check(got == (1, [[B], [B], [N]]) and "no end to it in 2 s" in b.why(0) and "said nothing in 1 s" in b.why(0, 2)
           and ended(b.tmp.joinpath("hung").read_text()), f"what hangs or says nothing has an end {got} {b.why(0)}; {b.why(0, 2)}")
-    b.tmp.joinpath("hung").unlink()
-    b.targets(phone={**command, "actions": [*command["actions"], "hang"]}, blind={**slow_, "env": {**command["env"], "BLIND": "0"}},
-              unable={**slow_, "env": {**command["env"], "BLIND": "77"}})
-    proc = subprocess.Popen(b.command([{"name": "Hang", "go": "/hand", "act": ["hang"]}], "phone"), env=b.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(200):
-        if b.tmp.joinpath("hung").exists():
-            break
-        time.sleep(0.1)
-    proc.kill()
-    proc.wait()
-    check(ended(b.tmp.joinpath("hung").read_text()) and ended(b.pid.read_text().split()[0]), "a walk that's killed leaves no action, and its target ends")
     got = b.walk([{"name": "x", "go": "/hand"}, {"name": "On", "go": "/hand", "apart": True}], "blind")
     check(got == (1, [[B, B]]) and "made no picture" in b.why(0), f"a picture that isn't there costs its step, not the page {got} {b.why(0)}")
     got = b.walk([{"name": "x", "go": "/hand"}], "unable")
@@ -485,6 +474,17 @@ def by_hand(b, driver):
     b.walk([{"name": "x", "go": "/"}], "dumb", "gone")
     check("said 'hello', not how to drive it" in b.why(0) and "there's no no-such-program" in b.why(0, 1),
           f"a program that doesn't say how to drive it, or isn't there {b.why(0)}; {b.why(0, 1)}")
+    # Last, as the driver goes on telling of a session whose browser is gone.
+    b.tmp.joinpath("hung").unlink()
+    b.targets(phone={**command, "actions": [*command["actions"], "hang"]})
+    proc = subprocess.Popen(b.command([{"name": "Hang", "go": "/hand", "act": ["hang"]}], "phone"), env=b.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(200):
+        if b.tmp.joinpath("hung").exists():
+            break
+        time.sleep(0.1)
+    proc.kill()
+    proc.wait()
+    check(ended(b.tmp.joinpath("hung").read_text()) and ended(b.pid.read_text().split()[0]), "a walk that's killed leaves no action, and its target ends")
 
 
 def honest(b, driver):

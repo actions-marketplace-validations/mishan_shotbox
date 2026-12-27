@@ -40,7 +40,7 @@ import time
 
 from . import wl, xtest
 from .pad import write_ready
-from .xtest import KEYSYMS, SHIFT, XError, parse_chord
+from .xtest import AGAIN, CLICK, KEYSYMS, SHIFT, XError, parse_chord
 
 # Real modifier bits, as the keymap below maps them.
 MOD_BITS = {0xFFE1: 0x01, 0xFFE3: 0x04, 0xFFE9: 0x08, 0xFFE7: 0x08, 0xFFEB: 0x40}
@@ -142,6 +142,7 @@ class Display:
         self.seat = self._bind("wl_seat", 1)
         text, self.blank, self.keys = keymap()
         self.held = {}          # keysym: its modifier bits, while `down`
+        self.released = {}      # keycode: when it was let go, as xtest's
         if self.shared:
             return
         kbd_manager = self._bind("zwp_virtual_keyboard_manager_v1", 1)
@@ -223,7 +224,13 @@ class Display:
 
     def _key(self, code, state=None):
         for s in ((PRESSED, RELEASED) if state is None else (state,)):
+            wait = self.released.get(code, 0) + AGAIN - time.monotonic()
+            if s == PRESSED and wait > 0:
+                self.sync()
+                time.sleep(wait)
             self._send(self.keyboard, 1, struct.pack("<III", self._ms(), code - 8, s))
+            if s == RELEASED:
+                self.released[code] = time.monotonic()
 
     def _mods(self, mask):
         self._send(self.keyboard, 2, struct.pack("<IIII", mask, 0, 0, 0))
@@ -348,6 +355,9 @@ class Display:
                 if not self._conn:
                     self._conn = self._connect()
                 s, replies = self._conn
+                # The server answers once it's done: typing pauses before
+                # each key pressed again.
+                s.settimeout(30 + AGAIN * len(call[1]) if call[0] == "type" else 30)
                 s.sendall(json.dumps(call).encode() + b"\n")
                 reply = json.loads(replies.readline() or b"null")
             except TimeoutError:
@@ -410,6 +420,8 @@ class Display:
         self.move(x, y)
         for _ in range(count):
             self._button(button, PRESSED)
+            self.sync()
+            time.sleep(CLICK)
             self._button(button, RELEASED)
         self.sync()
 
