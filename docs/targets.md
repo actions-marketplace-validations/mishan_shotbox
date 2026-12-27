@@ -41,11 +41,18 @@ A browser that's already running, on this machine or another, is a target too:
 kind = "webdriver"
 url = "http://localhost:4444"       # its driver's
 capabilities = { browserName = "firefox" }
+window = [1280, 800]                # its size, if it can be set
 ```
 
 Its lease keeps others off it, but starts and seals nothing, so what follows
 about networks and actions isn't true of it. With another machine's address,
 `--port` fails, as `localhost` isn't this machine there.
+
+A walk ends the Chrome, Edge or Firefox it had the driver start on this machine,
+even if the walk or the driver is killed. It knows it by a word it adds to the
+browser's options, so `capabilities` must have those or a `browserName`. Start
+chromedriver with `DBUS_SESSION_BUS_ADDRESS=disabled:`, or its Chrome moves to a
+systemd scope of its own, which ending the driver's own unit or cgroup misses.
 
 ## Leases
 
@@ -87,4 +94,5 @@ off. The emulator, adb and chromedriver see no home folder, `/run/user` or
 | `permission allow`, `deny` | answers the question on screen; Chrome's, in English |
 | `screenshot FILE` | the whole screen, a PNG |
 
-An action a target doesn't support exits 77, for a test to skip by name.
+An action a target doesn't support exits 77, for a test to skip by name;
+`shotbox walk` shows the step as not tried.
