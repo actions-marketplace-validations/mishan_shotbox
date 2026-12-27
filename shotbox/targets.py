@@ -39,6 +39,7 @@ from pathlib import Path
 
 from .options import Parser
 from .session import SessionError, in_network, own_network
+from .webdriver import UNASKED
 
 KINDS = {"android": "shotbox.android:Android", "command": "shotbox.command:Command",
          "webdriver": "shotbox.webdriver:Running"}
@@ -236,15 +237,16 @@ class Lease:
         return self.let_in(lambda _: socket.create_connection(("localhost", port), 10))
 
     def expose(self, port):
-        """A port of the host's that is `port` in the lease's network."""
-        listener = socket.create_server(("127.0.0.1", 0))
+        """A port of the host's that is a driver's `port` in the lease's network."""
+        listener = unasked()
         here = listener.getsockname()[1]
         self.hand(listener, port, self.net, os.getuid())
         return here
 
     def hand(self, listener, port, net, uid=""):
         """Send `listener`'s connections to `port` in the network `net`: with
-        a `uid`, only those that are its, from the host."""
+        a `uid` it's a driver's, and only requests that are its, from the host,
+        and that no page made."""
         with listener:
             return subprocess.Popen([sys.executable, "-m", "shotbox.targets", "relay", str(net),
                                      str(listener.fileno()), str(port), str(uid)],
@@ -254,6 +256,14 @@ class Lease:
         """Let nothing but our relays connect to what listens in `net`."""
         subprocess.run([sys.executable, "-m", "shotbox.targets", "guard", str(net)],
                        stdin=subprocess.DEVNULL, check=True)
+
+
+def unasked():
+    """A listening socket for a driver, on a port that browsers don't let a page ask."""
+    for port in UNASKED:
+        with suppress(OSError):
+            return socket.create_server(("127.0.0.1", port))
+    raise SessionError(f"no port is free for its driver: it has to be one of {', '.join(map(str, UNASKED))}")
 
 
 def join(pid):
@@ -308,14 +318,46 @@ def owned(conn, tables, uid):
     return False
 
 
+def request(conn):
+    """What `conn` asks for first: the verb, address, version, headers and what follows."""
+    head = b""
+    while b"\r\n\r\n" not in head:
+        data = conn.recv(65536)
+        if not data or len(head) > 2**20:
+            raise OSError("no request")
+        head += data
+    head, body = head.split(b"\r\n\r\n", 1)
+    first, *lines = head.split(b"\r\n")
+    return *first.split(b" "), lines, body
+
+
+def alone(verb, url, version, lines, body):
+    """The same, as the only request of its connection."""
+    lines = [n for n in lines if not re.match(rb"(proxy-)?connection:", n, re.I)]
+    return b"\r\n".join([b" ".join([verb, url, version]), *lines, b"Connection: close", b"", body])
+
+
+def by_a_program(conn):
+    """What to ask a driver for `conn`, unless a browser marked it as a page's doing."""
+    verb, url, version, lines, body = request(conn)
+    names = {n.split(b":")[0].strip().lower() for n in lines}
+    if any(n == b"origin" or n.startswith(b"sec-fetch-") for n in names):
+        raise OSError("a page's")
+    if b"upgrade" in names:
+        return b"\r\n".join([b" ".join([verb, url, version]), *lines, b"", body])
+    return alone(verb, url, version, lines, body)
+
+
 def relay_to(net, listener, port, uid):
     def upstream(conn):
         if uid and not owned(conn, host, int(uid)):
             raise OSError("not the owner's")
+        asked = by_a_program(conn) if uid else b""
         s = socket.socket()
         s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, MARK)
         s.settimeout(10)
         s.connect(("127.0.0.1", port))
+        s.sendall(asked)
         return s
     with tables() as host:
         join(net)
@@ -371,15 +413,7 @@ def public(host, port):
 
 def web(conn):
     """An HTTP proxy's upstream for what `conn` asks for first."""
-    head = b""
-    while b"\r\n\r\n" not in head:
-        data = conn.recv(65536)
-        if not data or len(head) > 2**20:
-            raise OSError("no request")
-        head += data
-    head, body = head.split(b"\r\n\r\n", 1)
-    first, *lines = head.split(b"\r\n")
-    verb, url, version = first.split(b" ")
+    verb, url, version, lines, body = request(conn)
     try:
         if verb == b"CONNECT":
             host, port = url.decode().rsplit(":", 1)
@@ -392,10 +426,8 @@ def web(conn):
     except (OSError, AttributeError):
         conn.sendall(b"HTTP/1.1 502 Not on the internet\r\nContent-Length: 0\r\n\r\n")
         raise OSError("refused") from None
-    # One request a connection: the next may be for another host.
-    lines = [n for n in lines if not re.match(rb"(proxy-)?connection:", n, re.I)]
-    there.sendall(b"\r\n".join([b" ".join([verb, path or b"/", version]), *lines,
-                                b"Connection: close", b"", body]))
+    # The connection's next may be for another host.
+    there.sendall(alone(verb, path or b"/", version, lines, body))
     return there
 
 
