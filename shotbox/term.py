@@ -38,6 +38,7 @@ import shlex
 import sys
 from pathlib import Path
 
+from .options import Parser
 from .session import NEEDS, on_the_clock
 
 SIZE = re.compile(r"(\d+)x(\d+)")
@@ -49,7 +50,7 @@ class Step(argparse.Action):
 
 
 def parse(argv):
-    p = argparse.ArgumentParser(prog="shotbox term", description=__doc__.split("\n\n")[0])
+    p = Parser(prog="shotbox term", description=__doc__.split("\n\n")[0])
     p.add_argument("--scheme", help="colors: a Tilix scheme or {foreground, background, cursor, palette}")
     p.add_argument("--size", default="80x24", help="columns x rows (80x24)")
     p.add_argument("--font", default="Monospace 11")
@@ -120,13 +121,17 @@ def shoot(args):
         inner += ["--log", os.path.abspath(args.log)]
     for kind, value in args.steps:
         inner += [f"--{kind}", value]
+    # The terminal sets TERM itself, so one asked for is set past it.
+    given = [f"TERM={os.environ['TERM']}"] if "TERM" in args.passthrough and "TERM" in os.environ else []
+    given += [v for v in args.env if v.startswith("TERM=")]
+    cmd = ["env", *given, *args.cmd] if given else args.cmd
     # Long enough for every step to take its own timeout.
     whens = sum(kind == "when" for kind, _ in args.steps)
     sleeps = sum(float(v) for kind, v in args.steps if kind == "sleep")
     outer = [args.shoot, "--window", re.escape(args.title), "--wait", "ready",
              "--timeout", f"{args.timeout * max(1, whens) + sleeps + 10:g}",
              *args.outer]
-    return cmd_shoot(outer + ["--", *self_command(), "term", *inner, "--", *args.cmd])
+    return cmd_shoot(outer + ["--", *self_command(), "term", *inner, "--", *cmd])
 
 
 def load_scheme(path):
@@ -187,7 +192,8 @@ def main(argv):
     if args.log:
         cmd = ["script", "-q", "-f", "-e", "-O", os.path.abspath(args.log),
                "-c", shlex.join(cmd)]
-    env = [f"{k}={v}" for k, v in on_the_clock(os.environ).items()]
+    # This terminal's, not that of the one shotbox was started from.
+    env = [f"{k}={v}" for k, v in {**on_the_clock(os.environ), "TERM": "xterm-256color"}.items()]
     term.spawn_async(Vte.PtyFlags.DEFAULT, None, cmd, env,
                      GLib.SpawnFlags.SEARCH_PATH, None, None, -1, None, None)
 

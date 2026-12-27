@@ -27,6 +27,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .options import Parser
 from .screen import SessionError, wait_for
 
 NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
@@ -379,12 +380,12 @@ def main(argv):
     import argparse
 
     from .__main__ import make_session, say_usage, session_options
-    p = argparse.ArgumentParser(prog="shotbox start",
-                                description="Start a session that lasts until "
-                                            "`shotbox stop NAME`, and say its name. "
-                                            "`shotbox spawn --session NAME` runs "
-                                            "programs in it, and `shotbox --session "
-                                            "NAME COMMAND` puts a command inside it.")
+    p = Parser(prog="shotbox start",
+               description="Start a session that lasts until "
+                           "`shotbox stop NAME`, and say its name. "
+                           "`shotbox spawn --session NAME` runs "
+                           "programs in it, and `shotbox --session "
+                           "NAME COMMAND` puts a command inside it.")
     p.add_argument("--name", help="what to call it (s1, s2, ... by default)")
     p.add_argument("--serve", metavar="NAME", help=argparse.SUPPRESS)
     session_options(p)

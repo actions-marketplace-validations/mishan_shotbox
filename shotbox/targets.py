@@ -36,6 +36,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .options import Parser
 from .session import SessionError, in_network, own_network
 
 KINDS = {"android": "shotbox.android:Android", "webdriver": "shotbox.webdriver:Running"}
@@ -540,8 +541,8 @@ def tcp_port(text):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="shotbox target", description="A clean phone or another "
-                                "machine's browser, on a lease: docs/targets.md.")
+    p = Parser(prog="shotbox target", description="A clean phone or another "
+               "machine's browser, on a lease: docs/targets.md.")
     sub = p.add_subparsers(required=True, metavar="COMMAND")
     q = sub.add_parser("list", help="the config's targets, and whether each could start now")
     q.set_defaults(run=list_)

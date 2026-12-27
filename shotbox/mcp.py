@@ -49,6 +49,7 @@ from pathlib import Path
 from . import __version__, kept, sound, usage
 from .a11y import Node, placed, walk_lines
 from .a11y import changes as tree_changes
+from .options import Parser
 from .screen import _CANCEL, SessionError, mark_redacted, wheel
 from .session import Session, a11y_needs
 from .sound import describe
@@ -1660,10 +1661,10 @@ def watch(root, keep=False):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="shotbox mcp",
-                                description="Sealed sessions for an agent, over the Model "
-                                            "Context Protocol on stdin and stdout. Its "
-                                            "sessions stop when it does.")
+    p = Parser(prog="shotbox mcp",
+               description="Sealed sessions for an agent, over the Model "
+                           "Context Protocol on stdin and stdout. Its "
+                           "sessions stop when it does.")
     p.add_argument("--allow", metavar="FILE",
                    help="the programs it may spawn: NAME = COMMAND a line (none without it)")
     p.add_argument("--watch", metavar="DIR", help=argparse.SUPPRESS)

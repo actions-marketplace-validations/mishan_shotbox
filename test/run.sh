@@ -124,6 +124,18 @@ case $out in
   *) fail "the environment leaked: $out" ;;
 esac
 case $out in D=:0*) fail "DISPLAY is ours" ;; *) ok "a display of its own" ;; esac
+# An unknown option names the likely one, a subcommand's own too, and none
+# where nothing's like it.
+near() { want=$1; shift; set +e; "$sb" "$@" > /dev/null 2> "$tmp/err"; st=$?; set -e
+  [ $st = 2 ] && [ "$(tail -n 1 "$tmp/err")" = "$want" ] && ok "unknown option: $want" \
+    || fail "unknown option ($st), not [$want]: $(tail -n 1 "$tmp/err")"; }
+near "shotbox start: error: unrecognized arguments: --size 800x700 (did you mean --screen?)" start --size 800x700
+near "shotbox shoot: error: unrecognized arguments: --geometry=9x9 --windwo (did you mean --screen, --window?)" \
+  shoot "$tmp/x.png" --geometry=9x9 --windwo -- true
+near "shotbox a11y tabwalk: error: unrecognized arguments: --visble (did you mean --visible?)" a11y tabwalk --visble
+near "shotbox wait: error: unrecognized arguments: --timeot=3 (did you mean --timeout?)" wait window x --timeot=3
+near "shotbox exec: error: unrecognized arguments: --size 9x9" exec --size 9x9 -- true
+near "shotbox run: error: unrecognized arguments: --font x" run --font x -- true
 # A TMPDIR too long for the session's sockets, said before anything starts.
 long=$tmp/$(printf 'x%.0s' $(seq 45)); mkdir "$long"
 set +e; TMPDIR=$long "$sb" run -- true 2> "$tmp/err"; st=$?; set -e
@@ -648,6 +660,16 @@ full=$(identify -format %wx%h "$tmp/full.png"); cells=$(identify -format %wx%h "
   || { fail "term --shoot --redact"; cat "$tmp/tred2.err"; }
 set +e; "$sb" term --env A=b -- true 2>/dev/null; st=$?; set -e
 [ $st = 2 ] && ok "term takes session options only with --shoot" || fail "term --env: status $st"
+# TERM is the terminal's own, whatever shotbox was started from, but for one
+# asked for with --env.
+terms() { log=$1; shift
+  TERM=screen "$sb" term --shoot "$tmp/kind.png" --size 40x4 --log "$log" --when 'T=.*\.' "$@" -- \
+    sh -c 'echo "T=$TERM."' >/dev/null; grep -ao 'T=[a-z0-9-]*\.' "$log" || true; }
+own=$(terms "$tmp/kind.log"); set=$(terms "$tmp/kind2.log" --env TERM=linux)
+passed=$(terms "$tmp/kind3.log" --pass TERM)
+[ "$own" = T=xterm-256color. ] && [ "$set" = T=linux. ] && [ "$passed" = T=screen. ] \
+  && ok "term: TERM is its terminal's, but with --env or --pass" \
+  || fail "term: TERM [$own], with --env TERM=linux [$set], with --pass TERM [$passed]"
 # The session options reach the session term --shoot starts: only loopback
 # on its network, what it used written, and the machine's devices seen with
 # --no-sandbox.

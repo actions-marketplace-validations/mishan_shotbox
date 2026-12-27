@@ -562,6 +562,8 @@ named `shotbox-term`.
 - `--log FILE` keeps every byte the program wrote, escape codes and all
   (via `script`, whose first line is its own header). Colors are hard to
   judge in a picture and easy to grep in the log.
+- `TERM` is `xterm-256color`, what VTE is, whatever terminal you start it
+  from; `--shoot` takes `--env TERM=NAME` or `--pass TERM` for another.
 
 ```
 shotbox term --shoot irssi.png --scheme dark.json --size 88x24 \

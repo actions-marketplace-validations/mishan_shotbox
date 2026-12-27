@@ -65,6 +65,7 @@ from pathlib import Path
 
 from . import __version__, a11y, color, findings, kept, mcp, mutation, pad, sound, targets, term, usage, walk, x, xtest
 from . import check as checks
+from .options import Parser
 from .screen import Screen, SessionError, Unchanged, drop_tree, hushed, mark_redacted, wheel
 from .session import NEEDS, Session, off_the_clock, unclocked
 
@@ -249,9 +250,9 @@ def command(cmd, p):
 
 
 def cmd_run(argv):
-    p = argparse.ArgumentParser(prog="shotbox run",
-                                description="Run a command in a sealed session: its own X display, "
-                                            "D-Bus and home, and none of yours.")
+    p = Parser(prog="shotbox run",
+               description="Run a command in a sealed session: its own X display, "
+                           "D-Bus and home, and none of yours.")
     session_options(p)
     opts, cmd = split(argv)
     a = p.parse_args(opts)
@@ -261,11 +262,11 @@ def cmd_run(argv):
 
 
 def cmd_exec(argv):
-    p = argparse.ArgumentParser(prog="shotbox exec",
-                                description="Run a command sealed as in a session, with "
-                                            "no display: a headless browser, a test "
-                                            "suite, anything that's to reach neither your "
-                                            "desktop nor your speakers.")
+    p = Parser(prog="shotbox exec",
+               description="Run a command sealed as in a session, with "
+                           "no display: a headless browser, a test "
+                           "suite, anything that's to reach neither your "
+                           "desktop nor your speakers.")
     session_options(p, display=False)
     opts, cmd = split(argv)
     a = p.parse_args(opts)
@@ -276,13 +277,13 @@ def cmd_exec(argv):
 
 def cmd_mutate(argv):
     # No abbreviations, so the reproduce line can drop --save and the rest.
-    p = argparse.ArgumentParser(prog="shotbox mutate", allow_abbrev=False,
-                                description="Run a test against small changes to the page it "
-                                            "tests, each in a session of its own, to find a "
-                                            "test that fails on one that shouldn't matter "
-                                            "(BRITTLE) or passes on one that should (BLIND). "
-                                            "The test calls mutated() from shotbox's npm "
-                                            "package, which makes each change.")
+    p = Parser(prog="shotbox mutate", allow_abbrev=False,
+               description="Run a test against small changes to the page it "
+                           "tests, each in a session of its own, to find a "
+                           "test that fails on one that shouldn't matter "
+                           "(BRITTLE) or passes on one that should (BLIND). "
+                           "The test calls mutated() from shotbox's npm "
+                           "package, which makes each change.")
     session_options(p)
     p.add_argument("--target", action="append", default=[], metavar="T",
                    help=f"what to change: {mutation.FORMS} (repeatable)")
@@ -347,7 +348,7 @@ def tail(path, n=30):
 
 
 def cmd_shoot(argv):
-    p = argparse.ArgumentParser(
+    p = Parser(
         prog="shotbox shoot",
         description="Start a command in a sealed session, wait until it's ready, "
                     "take a screenshot, and stop it. For more than one picture, or clicks "
@@ -547,7 +548,7 @@ def inside(display=True):
 def cmd_check(argv):
     opts, cmd = split(argv)
     starts = "--" in argv
-    p = argparse.ArgumentParser(
+    p = Parser(
         prog="shotbox check", usage="shotbox check --window RE [options] [-- COMMAND...]",
         description="Whether a window's controls have names, its text and icons contrast, "
                     "and Tab goes round it, showing where it is: what a11y lint, contrast and "
@@ -607,10 +608,10 @@ def cmd_check(argv):
 
 
 def cmd_spawn(argv):
-    p = argparse.ArgumentParser(prog="shotbox spawn",
-                                description="Start a program in a lasting session "
-                                            "(`shotbox start`), which stops it when "
-                                            "the session stops.")
+    p = Parser(prog="shotbox spawn",
+               description="Start a program in a lasting session "
+                           "(`shotbox start`), which stops it when "
+                           "the session stops.")
     p.add_argument("--session", required=True, metavar="NAME")
     p.add_argument("--log", metavar="FILE", help="its output goes here (else nowhere)")
     opts, cmd = split(argv)
@@ -623,8 +624,8 @@ def cmd_spawn(argv):
 
 
 def cmd_stop(argv):
-    p = argparse.ArgumentParser(prog="shotbox stop",
-                                description="Stop a lasting session, and everything in it.")
+    p = Parser(prog="shotbox stop",
+               description="Stop a lasting session, and everything in it.")
     p.add_argument("name", nargs="+", metavar="NAME")
     for name in p.parse_args(argv).name:
         scratch = kept.stop(name)
@@ -634,11 +635,11 @@ def cmd_stop(argv):
 
 
 def cmd_doctor(argv):
-    argparse.ArgumentParser(prog="shotbox doctor",
-                            description="What's here of what sessions, each of their "
-                                        "options and `term` and `record` need, a line "
-                                        "each; fails if what every session needs "
-                                        "is missing.").parse_args(argv)
+    Parser(prog="shotbox doctor",
+           description="What's here of what sessions, each of their "
+                       "options and `term` and `record` need, a line "
+                       "each; fails if what every session needs "
+                       "is missing.").parse_args(argv)
     missing = []
     for part, check in NEEDS.items():
         why = check()
@@ -657,10 +658,10 @@ def megabytes(n):
 
 
 def cmd_sessions(argv):
-    p = argparse.ArgumentParser(prog="shotbox sessions",
-                                description="The lasting sessions there are; or what's "
-                                            "stale: scratch dirs whose sessions have gone, "
-                                            "and lasting sessions idle a day or more.")
+    p = Parser(prog="shotbox sessions",
+               description="The lasting sessions there are; or what's "
+                           "stale: scratch dirs whose sessions have gone, "
+                           "and lasting sessions idle a day or more.")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--stale", action="store_true",
                    help="list the stale, each with its size and what made it")
@@ -696,16 +697,16 @@ def cmd_sessions(argv):
 
 
 def cmd_wait(argv):
-    p = argparse.ArgumentParser(prog="shotbox wait",
-                                description="Inside `shotbox run`: wait for a window, "
-                                            "a port, a file, the ready file, the "
-                                            "screen to stop changing, an "
-                                            "announcement, a node in the accessible "
-                                            "tree, the screen to look like a "
-                                            "picture, or to change, a line in a "
-                                            "file, or the programs to answer. match, "
-                                            "change and idle say how long they "
-                                            "took; line prints the line.")
+    p = Parser(prog="shotbox wait",
+               description="Inside `shotbox run`: wait for a window, "
+                           "a port, a file, the ready file, the "
+                           "screen to stop changing, an "
+                           "announcement, a node in the accessible "
+                           "tree, the screen to look like a "
+                           "picture, or to change, a line in a "
+                           "file, or the programs to answer. match, "
+                           "change and idle say how long they "
+                           "took; line prints the line.")
     p.add_argument("kind", choices=("window", "port", "file", "ready", "stable", "announce",
                                     "node", "gone", "match", "change", "line", "idle"))
     p.add_argument("arg", nargs="?", default="",
@@ -834,9 +835,9 @@ def redact_option(p):
 
 
 def cmd_capture(argv):
-    p = argparse.ArgumentParser(prog="shotbox capture",
-                                description="Inside `shotbox run`: screenshot the display "
-                                            "or one window.")
+    p = Parser(prog="shotbox capture",
+               description="Inside `shotbox run`: screenshot the display "
+                           "or one window.")
     p.add_argument("out")
     p.add_argument("--window", metavar="RE")
     p.add_argument("--crop", metavar="WxH+X+Y")
@@ -868,14 +869,14 @@ def cmd_capture(argv):
 
 
 def cmd_record(argv):
-    p = argparse.ArgumentParser(prog="shotbox record",
-                                description="Inside `shotbox run`: record a video of the "
-                                            "display or one window, or with --audio, a "
-                                            ".wav of what plays, for --seconds, till "
-                                            "a line in a file says (--until-line), or "
-                                            "until stopped (Ctrl-C, or kill, which ends "
-                                            "the file properly). Needs ffmpeg, and "
-                                            "on Wayland, wf-recorder.")
+    p = Parser(prog="shotbox record",
+               description="Inside `shotbox run`: record a video of the "
+                           "display or one window, or with --audio, a "
+                           ".wav of what plays, for --seconds, till "
+                           "a line in a file says (--until-line), or "
+                           "until stopped (Ctrl-C, or kill, which ends "
+                           "the file properly). Needs ffmpeg, and "
+                           "on Wayland, wf-recorder.")
     p.add_argument("out", metavar="OUT", help="an .mp4, .webm, .gif or .wav")
     p.add_argument("--seconds", type=seconds, metavar="SECS",
                    help="how long, or with --until-line, the most it lasts")
@@ -963,11 +964,11 @@ def judgement(p, a):
 
 
 def cmd_listen(argv):
-    p = argparse.ArgumentParser(prog="shotbox listen",
-                                description="Say how loud a recording of a session's "
-                                            "sound is (`shotbox record OUT.wav`), and "
-                                            "where it clipped or dropped out; fail if it "
-                                            "did, or is silent.")
+    p = Parser(prog="shotbox listen",
+               description="Say how loud a recording of a session's "
+                           "sound is (`shotbox record OUT.wav`), and "
+                           "where it clipped or dropped out; fail if it "
+                           "did, or is silent.")
     p.add_argument("wav", metavar="IN.wav", help="a 16-bit PCM WAV")
     a = listening(p).parse_args(argv)
     judgement(p, a)
@@ -982,10 +983,10 @@ def cmd_listen(argv):
 
 
 def cmd_vision(argv):
-    p = argparse.ArgumentParser(prog="shotbox vision",
-                                description="Write a picture as someone with another "
-                                            "kind of color vision sees it, to check "
-                                            "that nothing is told apart by color alone.")
+    p = Parser(prog="shotbox vision",
+               description="Write a picture as someone with another "
+                           "kind of color vision sees it, to check "
+                           "that nothing is told apart by color alone.")
     p.add_argument("src", metavar="IN.png")
     p.add_argument("out", metavar="OUT.png")
     p.add_argument("--as", dest="kind", required=True, choices=sorted(x.VISION), metavar="KIND",
@@ -1001,10 +1002,10 @@ def cmd_vision(argv):
 
 
 def cmd_key(argv):
-    p = argparse.ArgumentParser(prog="shotbox key",
-                                description="Inside `shotbox run`: press and release each "
-                                            "chord in turn, e.g. ctrl+comma, Return, "
-                                            "alt+shift+Tab.")
+    p = Parser(prog="shotbox key",
+               description="Inside `shotbox run`: press and release each "
+                           "chord in turn, e.g. ctrl+comma, Return, "
+                           "alt+shift+Tab.")
     p.add_argument("chords", nargs="+", metavar="CHORD")
     held_options(p, "the chords", "them", where="")
     a = p.parse_args(argv)
@@ -1038,9 +1039,9 @@ def held_options(p, what, them, where=" (X11; on Wayland, use --hold)"):
 
 
 def cmd_type(argv):
-    p = argparse.ArgumentParser(prog="shotbox type",
-                                description="Inside `shotbox run`: type text into whatever "
-                                            "has the keyboard focus.")
+    p = Parser(prog="shotbox type",
+               description="Inside `shotbox run`: type text into whatever "
+                           "has the keyboard focus.")
     p.add_argument("text")
     a = p.parse_args(argv)
     inside().type(a.text)
@@ -1049,8 +1050,8 @@ def cmd_type(argv):
 
 def pointer_command(name, what):
     def cmd(argv):
-        p = argparse.ArgumentParser(prog=f"shotbox {name}",
-                                    description=f"Inside `shotbox run`: {what}.")
+        p = Parser(prog=f"shotbox {name}",
+                   description=f"Inside `shotbox run`: {what}.")
         p.add_argument("x", type=int)
         p.add_argument("y", type=int)
         p.add_argument("--window", metavar="RE",
@@ -1088,9 +1089,9 @@ def pointer_command(name, what):
 
 
 def cmd_drag(argv):
-    p = argparse.ArgumentParser(prog="shotbox drag",
-                                description="Inside `shotbox run`: press at X1 Y1, move to "
-                                            "X2 Y2, release: a divider, a slider, a drop.")
+    p = Parser(prog="shotbox drag",
+               description="Inside `shotbox run`: press at X1 Y1, move to "
+                           "X2 Y2, release: a divider, a slider, a drop.")
     for n in ("x1", "y1", "x2", "y2"):
         p.add_argument(n, type=int)
     p.add_argument("--window", metavar="RE",
@@ -1102,11 +1103,11 @@ def cmd_drag(argv):
 
 
 def cmd_park(argv):
-    p = argparse.ArgumentParser(prog="shotbox park",
-                                description="Inside `shotbox run`: move the pointer to the "
-                                            "screen's bottom-right corner, off whatever it "
-                                            "was hovering, and wait (up to --settle) for "
-                                            "the repaint.")
+    p = Parser(prog="shotbox park",
+               description="Inside `shotbox run`: move the pointer to the "
+                           "screen's bottom-right corner, off whatever it "
+                           "was hovering, and wait (up to --settle) for "
+                           "the repaint.")
     p.add_argument("--settle", type=float, default=2.0, metavar="SECS",
                    help="wait at most this long for the display to hold still (2)")
     a = p.parse_args(argv)
@@ -1115,13 +1116,13 @@ def cmd_park(argv):
 
 
 def cmd_latency(argv):
-    p = argparse.ArgumentParser(prog="shotbox latency",
-                                description="Inside `shotbox run`: how long what's drawn takes "
-                                            "to follow the pointer. It's moved between two "
-                                            "points, and each move timed from sending it to "
-                                            "the first picture in which the --watch box "
-                                            "changed; then the median and the 95th "
-                                            "percentile.")
+    p = Parser(prog="shotbox latency",
+               description="Inside `shotbox run`: how long what's drawn takes "
+                           "to follow the pointer. It's moved between two "
+                           "points, and each move timed from sending it to "
+                           "the first picture in which the --watch box "
+                           "changed; then the median and the 95th "
+                           "percentile.")
     p.add_argument("action", choices=["move"])
     p.add_argument("points", nargs=4, type=int, metavar=("X1", "Y1", "X2", "Y2"))
     p.add_argument("--watch", required=True, metavar="WxH+X+Y",
@@ -1150,14 +1151,14 @@ def cmd_latency(argv):
 
 def cmd_flicker(argv):
     from . import flicker
-    p = argparse.ArgumentParser(prog="shotbox flicker",
-                                description="Inside `shotbox run`: watch the screen, or a "
-                                            "window, for a part that keeps switching between "
-                                            "two looks (flicker), or flashes another look "
-                                            "once and comes back; fail (1) if one does, "
-                                            "or can't watch (2). Boxes are in what's "
-                                            "watched: the window, or the crop. With --from, "
-                                            "a watch --frames kept, anywhere.")
+    p = Parser(prog="shotbox flicker",
+               description="Inside `shotbox run`: watch the screen, or a "
+                           "window, for a part that keeps switching between "
+                           "two looks (flicker), or flashes another look "
+                           "once and comes back; fail (1) if one does, "
+                           "or can't watch (2). Boxes are in what's "
+                           "watched: the window, or the crop. With --from, "
+                           "a watch --frames kept, anywhere.")
     p.add_argument("--window", metavar="RE")
     p.add_argument("--crop", metavar="WxH+X+Y")
     p.add_argument("--seconds", type=float, metavar="SECS", help="how long to watch (2)")
@@ -1249,11 +1250,11 @@ def cmd_flicker(argv):
 
 
 def cmd_focus(argv):
-    p = argparse.ArgumentParser(prog="shotbox focus",
-                                description="Inside `shotbox run`: give a window the "
-                                            "keyboard, and raise it. On X11 there's no "
-                                            "window manager to do it for a window that "
-                                            "comes up after another, a dialog say.")
+    p = Parser(prog="shotbox focus",
+               description="Inside `shotbox run`: give a window the "
+                           "keyboard, and raise it. On X11 there's no "
+                           "window manager to do it for a window that "
+                           "comes up after another, a dialog say.")
     p.add_argument("window", metavar="RE",
                    help="its title, a regex matched in full, or app=RE for its app id")
     a = p.parse_args(argv)
@@ -1262,10 +1263,10 @@ def cmd_focus(argv):
 
 
 def cmd_pad(argv):
-    p = argparse.ArgumentParser(prog="shotbox pad",
-                                description="Inside a session started with --gamepads: "
-                                            "work a gamepad. What's left down stays down "
-                                            "between commands, on X11 and Wayland alike.")
+    p = Parser(prog="shotbox pad",
+               description="Inside a session started with --gamepads: "
+                           "work a gamepad. What's left down stays down "
+                           "between commands, on X11 and Wayland alike.")
     p.add_argument("--pad", type=int, default=1, metavar="N", help="which pad (1)")
     sub = p.add_subparsers(dest="what", required=True)
     press = sub.add_parser("press", help="press buttons together: a b x y lb rb back start "
@@ -1300,19 +1301,19 @@ def cmd_pad(argv):
 
 
 def cmd_play(argv):
-    p = argparse.ArgumentParser(prog="shotbox play",
-                                description="Inside `shotbox run`: play a script, a step a "
-                                            "line, all on one clock in this one process "
-                                            "(but for those in the background). "
-                                            "A step is an optional time, then a command "
-                                            "for inside a session as it's given after "
-                                            "`shotbox`. A time is seconds from the start, "
-                                            "or +SECS after the step before ended; with "
-                                            "none, right after it. A step ending in & "
-                                            "runs on behind those after it, and the "
-                                            "script waits for it at its end. Words are "
-                                            "quoted as in the shell; ${NAME} is the "
-                                            "session's variable; # starts a comment.")
+    p = Parser(prog="shotbox play",
+               description="Inside `shotbox run`: play a script, a step a "
+                           "line, all on one clock in this one process "
+                           "(but for those in the background). "
+                           "A step is an optional time, then a command "
+                           "for inside a session as it's given after "
+                           "`shotbox`. A time is seconds from the start, "
+                           "or +SECS after the step before ended; with "
+                           "none, right after it. A step ending in & "
+                           "runs on behind those after it, and the "
+                           "script waits for it at its end. Words are "
+                           "quoted as in the shell; ${NAME} is the "
+                           "session's variable; # starts a comment.")
     p.add_argument("script", metavar="SCRIPT", help="the file, or - to read it from stdin")
     p.add_argument("--verbose", action="store_true",
                    help="say each step on stderr as it starts, and when")
@@ -1648,12 +1649,12 @@ figure {{ margin: 0 }} img {{ max-width: 100%; border: 1px solid #ccc; display: 
 
 
 def cmd_compare(argv):
-    p = argparse.ArgumentParser(prog="shotbox compare",
-                                description="Count the pixels that differ between two "
-                                            "images; fail if more than --max do. Given "
-                                            "two directories, compare each picture in "
-                                            "either (or each NAME) with the one of "
-                                            "the same name in the other.")
+    p = Parser(prog="shotbox compare",
+               description="Count the pixels that differ between two "
+                           "images; fail if more than --max do. Given "
+                           "two directories, compare each picture in "
+                           "either (or each NAME) with the one of "
+                           "the same name in the other.")
     p.add_argument("a", help="an image, or a directory of the pictures as they should be")
     p.add_argument("b", help="an image, or a directory of fresh pictures")
     p.add_argument("names", nargs="*", metavar="NAME",
