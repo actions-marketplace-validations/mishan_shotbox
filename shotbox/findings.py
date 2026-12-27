@@ -1,0 +1,237 @@
+"""What somebody found wrong, checked for completeness and made one page: docs/findings.md."""
+
+import argparse
+import datetime
+import json
+import re
+import sys
+from html import escape
+from pathlib import Path
+
+from . import targets
+from .page import STYLE, fresh, shell
+from .session import SessionError
+from .walk import BROKEN, NOT_TRIED, WORKS
+
+SEVERITIES = ("critical", "major", "minor")
+KINDS = {".png": rb"\x89PNG\r\n\x1a\n", ".jpg": rb"\xff\xd8\xff", ".webp": rb"RIFF.{4}WEBP"}
+
+
+def words(v):
+    return isinstance(v, str) and v.strip()
+
+
+def some(v):
+    return isinstance(v, list) and v and all(map(words, v))
+
+
+def is_date(v):
+    try:
+        return re.fullmatch(r"\d{4}-\d\d-\d\d", v) and datetime.date.fromisoformat(v)
+    except (TypeError, ValueError):
+        return False
+
+
+WORDS = (words, "words")
+ON = (some, "a list of where, one or more")
+TOP = {"title": WORDS, "date": (is_date, 'a real date, "YYYY-MM-DD"'), "summary": WORDS,
+       "finding": (lambda v: isinstance(v, list), "[[finding]] tables"),
+       "checked": (lambda v: isinstance(v, list), "[[checked]] tables")}
+FINDING = {"title": WORDS, "severity": (lambda v: v in SEVERITIES, "critical, major or minor"),
+           "on": ON, "seen": WORDS, "expected": WORDS, "steps": (some, "a list of steps, one or more"),
+           "pictures": (lambda v: isinstance(v, list), "a list of { file, shows }"), "test": WORDS}
+CHECKED = {"what": WORDS, "on": ON, "result": WORDS}
+PICTURE = {"file": WORDS, "shows": WORDS}
+
+
+def shape(table, shapes, no, optional=()):
+    if not isinstance(table, dict):
+        return no("it isn't a table")
+    for key, value in table.items():
+        if key not in shapes:
+            no(f"no such thing as {key!r}")
+        elif not shapes[key][0](value):
+            no(f"{key} is {shapes[key][1]}")
+    for key in shapes:
+        if key not in table and key not in optional:
+            no(f"it needs {key}")
+
+
+def picture(folder, name):
+    """The picture's bytes, or why it can't be shown."""
+    kind = Path(name).suffix.lower()
+    if kind not in KINDS:
+        raise ValueError("isn't a png, jpg or webp")
+    if Path(name).is_absolute() or ".." in Path(name).parts:
+        raise ValueError("has to be inside the file's folder")
+    try:
+        real = (folder / name).resolve(strict=True)
+        if folder.resolve() not in real.parents:
+            raise ValueError("leads out of the file's folder")
+        data = real.read_bytes()
+    except OSError as e:
+        raise ValueError(e.strerror) from None
+    if not re.match(KINDS[kind], data, re.S):
+        raise ValueError(f"isn't a {kind[1:]} inside")
+    return data
+
+
+def read(path):
+    """The file and its pictures by the names they're written under, or all that's wrong."""
+    report, wrong, pictures = targets.toml(path), [], {}
+
+    def teller(where):
+        return lambda why: wrong.append(f"{path}: {where}{why}")
+    shape(report, TOP, teller(""), ("finding", "checked"))
+    if not report.get("finding") and not report.get("checked"):
+        teller("")("it needs a [[finding]] or a [[checked]]")
+    found, checked = (v if isinstance(v, list) else []
+                      for v in (report.get("finding", []), report.get("checked", [])))
+    for n, finding in enumerate(found, 1):
+        no = teller(f"finding {n}: ")
+        shape(finding, FINDING, no, ("pictures", "test"))
+        shown = finding.get("pictures") if isinstance(finding, dict) else None
+        for k, pic in enumerate(shown if isinstance(shown, list) else [], 1):
+            of = teller(f"finding {n}: picture {k}: ")
+            shape(pic, PICTURE, of)
+            if isinstance(pic, dict) and words(pic.get("file")):
+                try:
+                    data = picture(path.parent, pic["file"])
+                    name = f"{n}-{k}{Path(pic['file']).suffix.lower()}"
+                    pictures[name], pic["file"] = data, name
+                except ValueError as e:
+                    of(f"{pic['file']!r} {e}")
+    for n, check in enumerate(checked, 1):
+        shape(check, CHECKED, teller(f"checked {n}: "))
+    if wrong:
+        raise SessionError("\n".join(wrong))
+    return report, pictures
+
+
+MORE = """body { max-width: 46rem } h3 { margin-top: 28px } th, td { min-width: 0; padding: 6px }
+.pictures { display: flex; flex-wrap: wrap; gap: 12px; align-items: start } figure { margin: 0; flex: 0 1 auto; max-width: 14rem } figure img { max-height: 24rem; margin-top: 4px }
+li { margin: 4px 0 } .is.major { border-color: var(--bad); color: var(--bad) }
+@media print {
+:root { color-scheme: light; --back: #fff; --fore: #000; --soft: #333; --card: #fff; --line: #777; --link: #000; --bad: #a61b1b }
+h2, h3, .where { break-after: avoid } figure, tr { break-inside: avoid } figure { max-width: 5.5cm }
+.is.broken { background: none; color: var(--bad) }
+}
+"""
+CLASSES = {"critical": "broken", "major": "major", "minor": "off"}
+
+
+def counts(found):
+    return ", ".join(f"{sum(f['severity'] == s for f in found)} {s}" for s in SEVERITIES)
+
+
+def html(report):
+    found = sorted(report.get("finding", []), key=lambda f: SEVERITIES.index(f["severity"]))
+
+    def mark(f):
+        return f'<span class="is {CLASSES[f["severity"]]}">{f["severity"]}</span>'
+
+    def on(places):
+        return escape(", ".join(places))
+
+    def section(n, f):
+        steps = "".join(f"<li>{escape(s)}</li>" for s in f["steps"])
+        pictures = "".join(
+            f'<figure><figcaption id="p{n}-{k}">{escape(p["shows"])}</figcaption><a href="{p["file"]}" '
+            f'aria-labelledby="p{n}-{k}"><img src="{p["file"]}" alt=""></a></figure>'
+            for k, p in enumerate(f.get("pictures", []), 1))
+        test = f'<p><strong>Test:</strong> {escape(f["test"])}</p>' if "test" in f else ""
+        return f"""<section>
+<h3 id="f{n}">{n}. {escape(f["title"])}</h3>
+<p class="where">{mark(f)} on {on(f["on"])}</p>
+<p><strong>Seen:</strong> {escape(f["seen"])}</p>
+<p><strong>Expected:</strong> {escape(f["expected"])}</p>
+<p class="where"><strong>Steps:</strong></p><ol>{steps}</ol>
+<div class="pictures">{pictures}</div>{test}
+</section>"""
+    body = [f'<header><h1>{escape(report["title"])}</h1><p><small>{report["date"]}</small></p></header>',
+            "<main>", f'<p>{escape(report["summary"])}</p>', f"<p><strong>{counts(found)}</strong></p>"]
+    if found:
+        body += ["<h2>Findings</h2>", "<ol>" + "".join(
+            f'<li><a href="#f{n}">{escape(f["title"])}</a> {mark(f)}</li>'
+            for n, f in enumerate(found, 1)) + "</ol>"]
+        body += [section(n, f) for n, f in enumerate(found, 1)]
+    if report.get("checked"):
+        rows = "".join(f'<tr><th scope="row">{escape(c["what"])}</th><td>{on(c["on"])}</td>'
+                       f'<td>{escape(c["result"])}</td></tr>' for c in report["checked"])
+        body += ["<h2>What was checked</h2>", '<table><thead><tr><th scope="col">What</th>'
+                 f'<th scope="col">On</th><th scope="col">Result</th></tr></thead><tbody>{rows}</tbody></table>']
+    return shell(escape(report["title"]), STYLE + MORE, "\n".join(body + ["</main>"]))
+
+
+def quoted(text):
+    """A TOML string: JSON's, but for the two things TOML won't take raw."""
+    text = text.encode("utf-8", "replace").decode()
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def listed(texts):
+    return f"[{', '.join(map(quoted, texts))}]"
+
+
+def draft(out):
+    """A file to fill in, from what a walk left in its folder."""
+    try:
+        walked = json.loads((out / "results.json").read_text(encoding="utf-8"))
+        columns, names = walked["targets"], walked["steps"]
+        lines = ["# Save this in the walk's folder: pictures are found from the file's own.",
+                 f"title = {quoted(walked['walk'])}", f"date = {quoted(walked['date'][:10])}",
+                 'summary = ""']
+        for n, name in enumerate(names):
+            results = [(c["target"], c["results"][n]) for c in columns]
+            broke = [(t, r) for t, r in results if r["result"] == BROKEN]
+            if broke:
+                # A comment can't hold control characters.
+                lines += ["", "[[finding]]"] + [
+                    "# " + re.sub(r"[\x00-\x1f\x7f\ud800-\udfff]", " ", f"{t}: {r.get('why', '')}")
+                    for t, r in broke]
+                pictures = ", ".join(
+                    f"{{ file = {quoted(r['picture'])}, shows = {quoted(f'{name}, on {t}: broken')} }}"
+                    for t, r in broke if "picture" in r)
+                lines += [f"title = {quoted(name)}", 'severity = ""',
+                          f"on = {listed(t for t, _ in broke)}", 'seen = ""', 'expected = ""',
+                          f"steps = {listed(names[:n + 1])}"]
+                lines += [f"pictures = [{pictures}]"] if pictures else []
+            # Told even where it broke elsewhere, or the page would claim more than was tried.
+            for result in (WORKS, NOT_TRIED):
+                places = [t for t, r in results if r["result"] == result]
+                if places:
+                    lines += ["", "[[checked]]", f"what = {quoted(name)}",
+                              f"on = {listed(places)}", f"result = {quoted(result)}"]
+    except OSError as e:
+        raise SessionError(f"{out / 'results.json'}: {e.strerror}") from None
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        raise SessionError(f"{out / 'results.json'} isn't a walk's") from None
+    return "\n".join(lines) + "\n"
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="shotbox findings", description="Check what was found, and "
+                                "make one page of it: docs/findings.md.",
+                                epilog="Exits 0 if written, 2 if the file is wrong.")
+    p.add_argument("file", type=Path, nargs="?", metavar="FILE.toml")
+    p.add_argument("--out", type=Path, metavar="DIR", help="a new or empty folder")
+    p.add_argument("--draft", type=Path, metavar="WALK_OUT",
+                   help="print a file to fill in, from a walk's folder")
+    a = p.parse_args(argv)
+    if bool(a.file) != bool(a.out) or bool(a.file) == bool(a.draft):
+        p.error("give FILE.toml and --out DIR, or --draft WALK_OUT")
+    try:
+        if a.draft:
+            sys.stdout.write(draft(a.draft))
+            return 0
+        report, pictures = read(a.file)
+        fresh(a.out)
+        for name, data in pictures.items():
+            (a.out / name).write_bytes(data)
+        (a.out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+        (a.out / "index.html").write_text(html(report), encoding="utf-8")
+    except (SessionError, OSError) as e:
+        sys.stderr.write("".join(f"shotbox: {line}\n" for line in str(e).split("\n")))
+        return 2
+    print(f"{counts(report.get('finding', []))}\n{a.out / 'index.html'}")
+    return 0

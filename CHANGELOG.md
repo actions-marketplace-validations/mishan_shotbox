@@ -28,6 +28,9 @@
 
 ### Added
 
+- `shotbox findings FILE.toml --out DIR` checks what testing found and
+  makes one page of it; `--draft` starts the file from a walk's results.
+
 - `key` takes X11's names for the symbols of printable ASCII, as
   `xdotool` does: `exclam`, `at`, `question`, `underscore` and the rest,
   which need no quoting in a shell (#421).
