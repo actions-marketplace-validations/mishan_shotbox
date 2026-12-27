@@ -215,7 +215,8 @@ export async function sweep (context, pages, {
     pages.forEach((p) => checkIgnores([...ignore, ...p.ignore ?? []], pressed ? [...KINDS, ...SPOTS] : KINDS));
     /* A list that isn't there is a mistake, and not an empty one. */
     const before = new Set(known && !save ? JSON.parse(await fs.readFile(known, 'utf8')) : []);
-    const start = Date.now(), views = [], faults = new Map(), unsure = new Map(), crops = new Map(), idle = new Map();
+    const old = known && save ? JSON.parse(await fs.readFile(known, 'utf8').catch((e) => { if (e.code === 'ENOENT') return '[]'; throw e; })) : [];
+    const start = Date.now(), views = [], faults = new Map(), unsure = new Map(), partial = new Set(), untold = new Set(), crops = new Map(), idle = new Map();
 
     if (out)
     {
@@ -237,7 +238,9 @@ export async function sweep (context, pages, {
         const hear = async (kinds, run) =>
         {
             const asked = mine.map((g, n) => ({ g, own: n >= ignore.length })).filter(({ g }) => kinds.includes(g.kind));
-            const { findings, notes } = await run(asked.map(({ g }) => g));
+            const { findings, notes, whole = true } = await run(asked.map(({ g }) => g));
+            if (!whole)
+                partial.add(view.page);
             const unused = new Set(findings.filter((f) => f.kind === 'ignore').map((f) => f.id));
             for (const { g, own } of asked)
             {
@@ -253,8 +256,13 @@ export async function sweep (context, pages, {
                     crops.set(same, await crop(page, f, path.join(out, 'crops', `${crops.size + 1}.png`)).catch(() => null));
             }
             for (const n of notes)
+            {
+                const key = `${view.page}: ${anyRow(n.id)}`;
+                untold.add(key);
+                /* Each says something of its own, such as how much wasn't asked. */
                 if (kinds === SPOTS || !/out of view/.test(n.detail))
-                    note(unsure, view, n);
+                    note(unsure, view, n, `${key}: ${n.detail}`);
+            }
         };
 
         /* First, as its picture has the spot marked. */
@@ -305,7 +313,10 @@ export async function sweep (context, pages, {
        nor whether it's where an ignore or a group belongs. */
     const blind = each([...faults.values()].filter((f) => f.kind === 'page').flatMap((f) => f.views), (v) => v.page);
     const names = pages.map((p) => p.name);
-    const unknown = (key) => blind.length && /^(ignore|group) /.test(key) || about(key, names).some((n) => blind.includes(n));
+    /* Or what spots() didn't get to, or can't tell now. */
+    const unasked = (key) => untold.has(key) || about(key, names).some((n) => (partial.has(n) ? SPOTS : pressed ? [] : ['dead', 'stray'])
+        .includes(key.slice(n.length + 2).split(' ')[0]));
+    const unknown = (key) => unasked(key) || blind.length && /^(ignore|group) /.test(key) || about(key, names).some((n) => blind.includes(n));
     for (const [key, { view, own, finding }] of [...idle].filter(([, i]) => i))
         if (own ? !blind.includes(view.page) : !blind.length)
             note(faults, view, finding, key);
@@ -314,18 +325,18 @@ export async function sweep (context, pages, {
             note(faults, views[0], { id: `group ${name}`, kind: 'ignore', selector, name, box: null, detail: 'a group nothing on any page is in' }, `group ${name}`);
 
     /* One line for what's on many pages, such as a footer. */
-    const merged = (map) => [...collect([...map.values()], (f) => `${anyRow(f.id)} ${f.name}`)].map(([same, list]) =>
+    const merged = (map, more = () => '') => [...collect([...map.values()], (f) => `${anyRow(f.id)} ${f.name}${more(f)}`)].map(([same, list]) =>
     {
         const { key: _, views: __, ...first } = list[0], all = list.flatMap((f) => f.views);
         return { ...first, pages: each(all, (v) => v.page), where: where(all, views),
                  crop: crops.get(same) ?? null, keys: list.map((f) => f.key) };
     });
-    const wrong = merged(faults), notes = merged(unsure);
+    const wrong = merged(faults), notes = merged(unsure, (f) => ` ${f.detail}`);
     const list = [...wrong, ...differences(views, groups).map(({ views: v, ...f }) => ({ ...f, pages: each(v, (w) => w.page), where: where(v, views), crop: null }))];
     const keys = new Set(list.flatMap((f) => f.keys));
     /* A list made while a page was down would lose what's known of it. */
     if (known && save && !blind.length)
-        await fs.writeFile(known, `${JSON.stringify([...keys].sort(), null, 1)}\n`);
+        await fs.writeFile(known, `${JSON.stringify([...new Set([...keys, ...old.filter(unasked)])].sort(), null, 1)}\n`);
     /* A page that couldn't be looked at is never an old story. */
     const fresh = list.filter((f) => f.kind === 'page' || !save && f.keys.some((k) => !before.has(k)));
     const gone = [...before].filter((k) => !keys.has(k) && !unknown(k));

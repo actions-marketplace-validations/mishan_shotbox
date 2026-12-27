@@ -108,6 +108,7 @@ const PAGES = {
         ['a button\'s own cursor', '<button style="cursor:pointer">Send <b>now</b></button><button disabled style="cursor:pointer">Not now</button>'],
         ['a row that lights up', '<div class="lift" style="width:400px;height:40px"><a href="#p">Rex</a> and more</div>'],
         ['a block that takes no press', '<div style="cursor:pointer;pointer-events:none;width:200px;height:40px">Open</div>'],
+        ['a block turned off', '<div aria-disabled="true" style="cursor:pointer;width:200px;height:40px">Open</div>'],
         ['a video with controls', '<div style="cursor:pointer;width:200px"><video controls width="200" height="100" style="display:block"></video></div>'],
     ],
     covered: [
@@ -157,7 +158,8 @@ for (const [kind, cases] of Object.entries(PAGES))
             /* Only Chromium says nothing hears a press. */
             const told = engine === 'chromium' ? findings : [...findings, ...notes.filter((n) => n.kind !== 'unseen')];
             assert.deepEqual(brief(told), want.map((w) => `${kind} ${w}`).sort(), engine);
-            assert.deepEqual(notes.filter((n) => n.kind === 'unseen'), [], engine);
+            assert.deepEqual(notes.filter((n) => n.kind === 'unseen').map((n) => n.detail.replace(/^\d+ of \d+/, 'N')), kind === 'covered'
+                ? ['N controls and blocks weren\'t wholly asked about: 1 not drawn, at opacity 0; 2 cut off, or under something open or moving; 1 never still'] : [], engine);
             assert.deepEqual(await page.evaluate(() => [scrollX, scrollY, document.activeElement.id || document.activeElement.localName]),
                 [0, 0, kind === 'covered' ? 'bad4' : 'body'], engine);
         });
@@ -201,28 +203,145 @@ test('spots: what might hear a press from further up is a note', { skip: why }, 
         }, { only: browsers.slice(0, 1) });
 });
 
+const STACK = '<p class="up">Words lifted over it</p>';
+const LID = '<i style="position:absolute;inset:0"></i>';
+const ROWS = '<p><button>Row</button></p>';
+const LIST = `<div id="list" style="height:200px;overflow:auto">${ROWS.repeat(20)}${card(STACK, 'bad1')}${ROWS.repeat(20)}</div>`;
+const WIDE = `<div id="list" style="width:300px;overflow:auto"><div style="display:flex;justify-content:space-between;width:2000px"><button>Near</button><div style="position:relative"><button id="bad1">Far</button>${LID}</div></div></div>`;
+const SCROLLED = [
+    ['under a bar', `<div style="position:sticky;top:0;height:90px;background:#ddd;z-index:5">Bar</div>${ROWS.repeat(60)}${card(STACK, 'bad1')}<p style="height:900px"></p>`, ['dead #bad1']],
+    ['in a scroller', `<p style="height:900px"></p>${LIST}`, ['dead #bad1']],
+    ['far to the side of one', WIDE, ['covered #bad1']],
+    ['one taller than the window', card(`<p style="height:1500px">Long</p>${STACK}`, 'bad1'), ['dead #bad1']],
+    ['the end of the page, always under a bar', '<p style="height:900px"></p><button id="bad1">Pay</button><div style="position:fixed;left:0;right:0;bottom:0;height:90px;background:#ddd"></div>', ['covered #bad1']],
+    ['beside a dialog that says the page waits for it', '<div role="dialog" aria-modal="true" style="position:fixed;right:0;top:0;width:200px;height:200px;background:#ddd"><button>OK</button></div><div style="cursor:pointer;width:200px;height:200px">Open</div>', []],
+    ['under a drawer\'s backdrop', `<dialog>${card(STACK, 'bad1')}</dialog><div class="card">${'<button>Behind</button>'.repeat(3)}${LID}</div>`, ['dead #bad1']],
+    ['cards that show once they are scrolled to', `<style>.late { opacity: 0 } .late.in { opacity: 1 }</style>${ROWS.repeat(20)}<div class="late">${card(STACK, 'bad1')}</div><p style="height:900px"></p>
+        <script>new IntersectionObserver((all) => all.forEach((e) => e.isIntersecting && e.target.classList.add('in'))).observe(document.querySelector('.late'))</script>`, ['dead #bad1']],
+    ['under a message that goes', `<div style="position:relative"><button>Send</button><i id="lid" style="position:absolute;inset:0"></i></div><p style="height:2000px"></p><button>Foot</button>
+        <script>addEventListener('scroll', () => scrollY > 700 && document.querySelector('#lid')?.remove())</script>`, []],
+];
+const ready = (page) => page.evaluate(() =>
+{
+    document.querySelector('dialog')?.showModal();
+    scrollTo(0, 505);
+    document.querySelector('#list')?.scrollTo(40, 40);
+});
+const where = (page) => page.evaluate(() => [scrollY, document.querySelector('#list')?.scrollTop, document.querySelector('#list')?.scrollLeft]);
+
+/* The page, with `turn' called before each look at it, by its number. */
+const watched = (page, turn) =>
+{
+    let looks = 0;
+    return new Proxy(page, { get (of, k)
+    {
+        if (k === 'evaluate')
+            return async (f, a) => { if (a?.state) turn(++looks); return of.evaluate(f, a); };
+        return typeof of[k] === 'function' ? of[k].bind(of) : of[k];
+    } });
+};
+
 test('spots: each spot is asked clear of what stays over the page, and all is put back', { skip: why }, async () =>
 {
-    const bars = '<div style="position:sticky;top:0;height:90px;background:#ddd;z-index:5">Bar</div>';
-    const fault = card('<p class="up">Words lifted over it</p>', 'bad1');
-    const list = `<div id="list" style="height:200px;overflow:auto">${'<p><button>Row</button></p>'.repeat(20)}${fault}${'<p><button>Row</button></p>'.repeat(20)}</div>`;
-
-    for (const [what, html, want] of [
-        ['under a bar', `${bars}${'<p><button>Row</button></p>'.repeat(60)}${fault}<p style="height:900px"></p>`, ['dead #bad1']],
-        ['in a scroller', `<p style="height:900px"></p>${list}`, ['dead #bad1']],
-        ['one taller than the window', card('<p style="height:1500px">Long</p><p class="up">Words lifted over it</p>', 'bad1'), ['dead #bad1']],
-        ['the end of the page, always under a bar', '<p style="height:900px"></p><button id="bad1">Pay</button><div style="position:fixed;left:0;right:0;bottom:0;height:90px;background:#ddd"></div>', ['covered #bad1']],
-        ['beside a dialog that says the page waits for it', '<div role="dialog" aria-modal="true" style="position:fixed;right:0;top:0;width:200px;height:200px;background:#ddd"><button>OK</button></div><div style="cursor:pointer;width:200px;height:200px">Open</div>', []],
-        ['under a drawer\'s backdrop', `<dialog>${fault}</dialog><div class="card">${'<button>Behind</button>'.repeat(3)}<i style="position:absolute;inset:0"></i></div>`, ['dead #bad1']],
-    ])
+    for (const [what, html, want] of SCROLLED)
         await on(html, async (page, engine) =>
         {
-            await page.evaluate(() => { document.querySelector('dialog')?.showModal(); scrollTo(0, 505); document.querySelector('#list')?.scrollTo(0, 40); });
-            const where = () => page.evaluate(() => [scrollY, document.querySelector('#list')?.scrollTop]);
-            const was = await where();
+            await ready(page);
+            const was = await where(page);
             assert.deepEqual(brief((await spots(page)).findings), want, `${engine}: ${what}`);
-            assert.deepEqual(await where(), was, what);
+            assert.deepEqual(await where(page), was, what);
         });
+});
+
+test('spots: all is put back after an error too', { skip: why }, async () =>
+{
+    await on(WIDE + ROWS.repeat(40), async (page) =>
+    {
+        await ready(page);
+        const was = await where(page);
+        let moved = false;
+        await assert.rejects(spots(watched(page, (n) => { if (n === 4) { moved = true; throw new Error('gone wrong'); } })), /gone wrong/);
+        assert.ok(moved);
+        assert.deepEqual(await where(page), was);
+    });
+});
+
+test('spots: each control and block is fine, found, or said not to have been asked about', { skip: why }, async (t) =>
+{
+    let clock = 0;
+    const pages = [...Object.entries(PAGES).map(([kind, cases]) => [kind, cases.map(([, html]) => `<section>${html}</section>`).join('')]), ...SCROLLED,
+        ['hidden as it scrolls', `<div id="bar">${card(STACK, 'bad1')}</div>${ROWS.repeat(40)}<script>addEventListener('scroll', () => { if (scrollY > 700) document.querySelector('#bar').style.display = 'none'; })</script>`],
+        ['never shown', `<div style="opacity:0">${card(STACK, 'bad1')}</div>`],
+        ['cut off by a panel', '<div style="height:20px;overflow:hidden"><button style="margin-top:40px">Go</button></div>']];
+
+    for (const [what, html] of pages)
+    {
+        let all = null;
+        /* Stopped after each look there is, then not at all, then with none. */
+        for (let last = 1, more = true; more !== null; last++)
+            await on(html, async (page) =>
+            {
+                await prepare(page);
+                await ready(page);
+                const there = await page.evaluate(() => [...document.querySelectorAll('a[href], button:enabled')].filter((e) => e.checkVisibility()).length);
+                let looks = 0;
+                clock = 0;
+                const how = more ? { limit: last - 0.5 } : { scroll: false };
+                const mock = t.mock.method(Date, 'now', () => clock);
+                const got = await spots(watched(page, (n) => { looks = n; clock = n; }), { ...how, ignore: [{ selector: '.nowhere', kind: 'stray', reason: 'to see it told' }] }).finally(() => mock.mock.restore());
+                const { all: count, fine, found, unasked } = got.counts, at = `${what}, ${JSON.stringify(how)}`;
+                const said = got.notes.find((n) => / controls and blocks weren't wholly asked about/.test(n.detail))?.detail;
+
+                assert.equal(fine + found + unasked, count, at);
+                if (!/dialog|backdrop/.test(what))
+                    assert.ok(count >= there, `${at}: ${count} of ${there}`);
+                assert.equal(Boolean(said), !got.whole, at);
+                if (said)
+                    assert.ok(said.startsWith(`${unasked} of ${count} `), at);
+                /* An ignore with no use is a finding only where all was asked. */
+                assert.equal(got.findings.some((f) => f.kind === 'ignore'), got.whole, at);
+                all ??= new Set();
+                got.findings.filter((f) => f.kind !== 'ignore').forEach((f) => all.add(f.id));
+                if (got.whole)
+                    for (const id of all)
+                        assert.ok(got.findings.some((f) => f.id === id), `${at}: ${id}`);
+                more = !more ? null : looks > last && last < 40;
+            }, { only: browsers.slice(0, 1) });
+    }
+});
+
+test('spots: what was asked only in part is neither fine nor judged by that part', { skip: why }, async () =>
+{
+    const line = '<style>.line::after { content: ""; position: absolute; left: 0; bottom: 0; width: 100%; height: 2px }</style>';
+    for (const [html, cut, counts, full] of [
+        ['<div style="position:relative"><button id="bad1" style="width:200px;height:900px">Send</button><i style="position:absolute;left:0;top:0;width:200px;height:100px"></i></div>',
+            ['covered #bad1'], { all: 1, fine: 0, found: 1, unasked: 0 }, ['covered #bad1']],
+        ['<div class="lift" style="width:200px;height:1400px"><a href="#p" style="display:block;height:500px">Rex</a>Foot of it</div>',
+            [], { all: 2, fine: 1, found: 0, unasked: 1 }, []],
+        [`${line}<div id="bad1" style="cursor:pointer;width:300px;height:100px"><div class="card" style="height:1400px"><a class="line" href="#p">Rex</a><p>Words</p></div></div>`,
+            [], { all: 3, fine: 1, found: 0, unasked: 2 }, ['dead #bad1']],
+    ])
+        await on(html, async (page) =>
+        {
+            const got = await spots(page, { scroll: false });
+            assert.deepEqual([brief(got.findings), got.counts, got.whole], [cut, counts, false]);
+            assert.equal(got.notes.some((n) => /1 more, with a finding, only in part/.test(n.detail)), counts.found > 0);
+            assert.deepEqual(brief((await spots(page)).findings), full);
+        }, { only: browsers.slice(0, 1) });
+});
+
+test('spots: a heart on a card, by a listener on the document or on a shadow root', { skip: why }, async () =>
+{
+    const heart = card('<b class="up heart" style="display:block;width:40px;height:40px">Like</b>');
+    const block = (inner) => `<div style="cursor:pointer;width:200px;height:60px">${inner}</div>`;
+    for (const [html, script, want] of [[heart, 'document.addEventListener("click", () => {})', [0, 1]], [heart, 'document.querySelector(".heart").addEventListener("click", () => {})', [0, 0]], [heart, '', [1, 0]],
+        ['<x-a></x-a>', `document.querySelector('x-a').attachShadow({ mode: 'open' }).innerHTML = '${block('Open')}'; document.querySelector('x-a').shadowRoot.addEventListener('click', () => {})`, [0, 1]],
+        ['<x-a></x-a>', `document.querySelector('x-a').attachShadow({ mode: 'open' }).innerHTML = '${block('Open')}'; document.querySelector('x-a').shadowRoot.firstChild.addEventListener('click', () => {})`, [0, 0]]])
+        await on(`${html}<script>${script}</script>`, async (page) =>
+        {
+            const { findings, notes } = await spots(page);
+            assert.deepEqual([findings.length, notes.length], want, script);
+        }, { only: browsers.slice(0, 1) });
 });
 
 test('spots: with React, what hears a press, and what only looks as if it did', { skip: why }, async () =>
@@ -230,23 +349,31 @@ test('spots: with React, what hears a press, and what only looks as if it did', 
     const { resolve } = createRequire(import.meta.url), files = ['react', 'react-dom'].map((n) => path.join(path.dirname(resolve(`${n}/package.json`)), `umd/${n}.production.min.js`));
     const block = { className: 'open', style: { cursor: 'pointer', width: 200, height: 60 } };
 
-    for (const [what, onRow, onBlock, want] of [['itself', false, true, [0, 0]], ['what it is in', true, false, [0, 1]], ['nothing', false, false, [1, 0]]])
-        await on('<main></main>', async (page) =>
+    for (const [what, onRow, onBlock, want] of [['itself', false, 'onPointerDown', [0, 0]], ['itself, a finger', false, 'onTouchStart', [0, 0]],
+        ['what it is in', true, null, [0, 1]], ['nothing', false, null, [1, 0]], ['nothing, in a portal', false, null, [1, 0]]])
+        await on('<main></main><aside></aside>', async (page) =>
         {
             for (const f of files)
                 await page.addScriptTag({ path: f });
-            await page.evaluate(([block, onRow, onBlock]) =>
+            await page.evaluate(([block, onRow, onBlock, portal]) =>
             {
                 const { React, ReactDOM } = window, press = () => { window.pressed = true; };
                 ReactDOM.createRoot(document.querySelector('main')).render(React.createElement('section', { onClick: onRow ? press : undefined },
-                    React.createElement('div', { ...block, onPointerDown: onBlock ? press : undefined }, 'Open')));
-            }, [block, onRow, onBlock]);
+                    ((e) => portal ? ReactDOM.createPortal(e, document.querySelector('aside')) : e)(React.createElement('div', { ...block, ...(onBlock && { [onBlock]: press }) }, 'Open'))));
+            }, [block, onRow, onBlock, /portal/.test(what)]);
             await page.waitForSelector('.open');
             const { findings, notes } = await spots(page);
             assert.deepEqual([findings.length, notes.length], want, what);
-            await page.click('.open');
-            assert.equal(await page.evaluate(() => Boolean(window.pressed)), onRow || onBlock);
+            await page.locator('.open').click();
+            await page.dispatchEvent('.open', 'touchstart');
+            assert.equal(await page.evaluate(() => Boolean(window.pressed)), Boolean(onRow || onBlock));
         }, { only: browsers.slice(0, 1) });
+});
+
+test('spots: with React, a listener on the document is no excuse for what lies on a card', { skip: why }, async () =>
+{
+    await on(`${card(STACK, 'bad1')}<script>document.addEventListener('click', () => {}); document.querySelector('.up').__reactProps$abc = {}</script>`, async (page) =>
+        assert.deepEqual(brief((await spots(page)).findings), ['dead #bad1']), { only: browsers.slice(0, 1) });
 });
 
 test('spots: what is in a closed shadow root is a note', { skip: why }, async () =>
@@ -408,6 +535,7 @@ test('sweep: spots, by its own list and with a picture of the spot', { skip: why
     const context = await browsers[0].newContext({ baseURL: 'http://site.test' });
     const low = `<p style="height:1200px"></p>${card('<p class="up">Words lifted over it</p>', 'bad1', 'height:400px')}<p style="height:900px"></p>`;
     const site = { '/a': low, '/b': low.replace('up', 'down'),
+        '/long': `<style>@media (min-width: 800px) { .more { display: none } }</style>${ROWS.repeat(30)}<div class="more">${ROWS.repeat(30)}</div>`,
         '/c': card('<p class="up" style="margin:0">Words lifted over it</p><p id="too" class="up">And more</p>') + card('<p style="height:1500px">Long</p><p class="up">Words lifted over it</p>') };
     const bio = { selector: 'p.up', kind: 'dead', reason: 'its words are there to select' };
     const pages = [{ name: 'a', url: '/a' }, { name: 'b', url: '/b' }];
@@ -430,6 +558,29 @@ test('sweep: spots, by its own list and with a picture of the spot', { skip: why
         assert.deepEqual(opened.faults, []);
         assert.match(opened.text, /1 it can't tell.*\n.*2 of 2 controls and blocks weren't wholly asked about: 2 out of view/);
         assert.match((await sweep(context, pages, { ...all, spots: { limit: 1 } })).text, /stopped at the limit/);
+
+        /* Nor told gone, dropped from the list, or taken for an ignore with no use. */
+        const known = path.join(dir, 'known.json'), list = { ...all, known }, short = { ...list, spots: { limit: 0.001 } };
+        await sweep(context, pages, { ...list, spots: true, save: true });
+        const saved = JSON.parse(await fs.readFile(known, 'utf8'));
+        assert.equal(saved.length, 1);
+        for (const options of [short, list])
+            assert.deepEqual((await sweep(context, pages, options)).gone, []);
+        await sweep(context, pages, { ...short, save: true });
+        assert.deepEqual(JSON.parse(await fs.readFile(known, 'utf8')), saved);
+        assert.deepEqual((await sweep(context, pages, { ...short, ignore: [bio] })).faults, []);
+        site['/a'] = `${low}<script>document.addEventListener('click', () => {})</script>`;
+        assert.deepEqual((await sweep(context, pages, { ...list, spots: true })).gone, []);
+        site['/a'] = site['/b'];
+        assert.deepEqual((await sweep(context, pages, { ...list, spots: true })).gone, saved);
+        site['/a'] = low;
+
+        /* Two of one title each say their own. */
+        const apart = await sweep(context, [closes, { name: 'long', url: '/long' }], { ...all, spots: { limit: 0.001 } });
+        assert.equal(apart.notes.length, 2);
+        assert.match(apart.text, /of 2 controls.*[^]*of 60 controls/);
+        const widths = await sweep(context, [{ name: 'long', url: '/long' }], { ...all, widths: [390, 1000], spots: { limit: 0.001 } });
+        assert.deepEqual(widths.notes.map((n) => [/of (\d+) controls/.exec(n.detail)[1], n.where]), [['60', '390 px'], ['30', '1000 px']]);
 
         /* Near each other, each has its own ring; and one is far from its link's words. */
         const two = await sweep(context, [{ name: 'c', url: '/c' }], { ...all, spots: true });

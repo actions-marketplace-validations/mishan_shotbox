@@ -38,9 +38,9 @@ const hear = async (page) =>
         return;
     await chrome.send('Runtime.evaluate', { includeCommandLineAPI: true, expression: `{
         const walk = (home) => [...home.querySelectorAll('*')].flatMap((e) => e.shadowRoot ? [e, ...walk(e.shadowRoot)] : e);
-        window[Symbol.for('shotbox: heard')] = new Map([window, document, ...walk(document)].filter((e) =>
+        window[Symbol.for('shotbox: heard')] = new Map([window, document, ...walk(document).flatMap((e) => e.shadowRoot ? [e, e.shadowRoot] : e)].filter((e) =>
             Object.entries(getEventListeners(e)).some(([k, all]) => /^(click|dblclick|(mouse|pointer)(down|up)|touch(start|end))$/.test(k)
-                && all.some((l) => !/_hitTargetInterceptor/.test(l.listener)))).map((e) => [e, 'heard']));
+                && all.some((l) => !/_hitTargetInterceptor/.test(l.listener)))).map((e) => [e.host && !e.localName ? e.host : e, 'heard']));
     }` });
     const hosts = (n) => [...n.shadowRoots?.some((r) => r.shadowRootType === 'closed') ? [n] : [], ...[...n.children ?? [], ...n.shadowRoots ?? []].flatMap(hosts)];
     for (const { backendNodeId } of hosts((await chrome.send('DOM.getDocument', { depth: -1, pierce: true })).root))
@@ -76,7 +76,9 @@ export async function spots (page, { ignore = [], scroll = true, limit = 20000 }
             }
         await page.evaluate(back, state);
         await hear(page);
-        return sorted(await page.evaluate(look, { ...options, tell: true }), ignore, SPOTS);
+        const got = await page.evaluate(look, { ...options, tell: true }), { whole, ...counts } = got.more;
+        /* An ignore may be for what wasn't asked. */
+        return { ...sorted(got, ignore, whole ? SPOTS : []), counts, whole };
     }
     finally
     {

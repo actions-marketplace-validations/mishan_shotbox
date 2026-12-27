@@ -282,7 +282,9 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
 
         const s = css(el), r = box(el.getBoundingClientRect());
         const boxed = s.display !== 'contents';
-        if (boxed && unseen(s, r))
+        /* One a script has still to show is something spots() has to ask about. */
+        const faded = instead && s.opacity === '0' && !is(el, 'input');
+        if (boxed && !faded && unseen(s, r))
             return;
 
         const held = s.position === 'fixed' ? from.fixed : s.position === 'absolute' ? from.abs : from.flow;
@@ -303,6 +305,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
             tilted: from.item?.tilted || Boolean(matrix && (Math.abs(matrix.b) > 0.01 || Math.abs(matrix.c) > 0.01))
                 || !['none', '0deg'].includes(s.rotate),
             hidden: s.visibility !== 'visible',
+            faded: from.item?.faded || faded,
             anchors: s.position !== 'static' || carries,
             off: from.item?.off || is(el, ':disabled, [aria-disabled=true]')
                 || el.localName === 'label' && el.control?.disabled,

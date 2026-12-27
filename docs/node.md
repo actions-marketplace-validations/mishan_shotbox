@@ -176,8 +176,9 @@ const { findings, notes } = await spots(page, {
 A press on part of a card can do nothing while the rest of the card opens a
 page: something lies over the card's link. `spots` goes over every control,
 and every block that looks as one, 12 px at a time, and asks the browser what
-is on top there. It presses, hovers over and focuses nothing. But it scrolls,
-and what the page does then, it does: loads the next rows, counts a view.
+is on top there. It presses and focuses nothing. But it scrolls,
+and what the page does then, it does: loads the next rows, counts a view, and,
+if the pointer is on it, hovers over what passes under that.
 
 | Kind | What it finds | Its words |
 |---|---|---|
@@ -206,14 +207,19 @@ would close. After `limit`, 20,000 ms, it stops.
 and why: `2127 of 3001 controls and blocks weren't wholly asked about: 2127 out
 of view or never clear of what's over them; stopped at the limit of 20 s`. No
 findings with such a note isn't a clean page. An iframe is one too (give
-`spots` the frame), and in Chromium a closed shadow root.
+`spots` the frame), and in Chromium a closed shadow root. `counts` has them all,
+`{ all, fine, found, unasked }`, those at `opacity: 0` too but none hidden
+otherwise, turned off or only for screen readers; `whole` is whether every spot
+was asked about. Where it isn't, an `ignore` with no use isn't a finding, and
+`sweep` neither calls a known fault gone nor drops it from the saved list.
 
 **Who hears a press** on a block with a pointer cursor, React says by the
 element, and Chromium by its inspector, which isn't asked in a frame. It's a
 note and not a finding where that can't be told: in Firefox and WebKit, or
 where something further up hears presses, or a closed shadow root is there.
-Words over a card's link are always a finding if nothing is known to hear them,
-so in Firefox and WebKit accept those that do.
+Words over a card's link are a finding too where the browser can't say, so in
+Firefox and WebKit accept those that do hear a press; and, if React drew them,
+where only the document or the window hears one, as what closes a menu does.
 
 200 controls on 100 cards take about 2 s.
 
