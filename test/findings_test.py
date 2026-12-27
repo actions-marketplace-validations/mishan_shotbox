@@ -106,8 +106,8 @@ with tempfile.TemporaryDirectory(prefix="findings-") as tmp:
     (walked / "2-2.png").write_bytes(PNG)
     (walked / "results.json").write_text(json.dumps({
         "walk": "shop", "summary": "x", "steps": names, "targets": [
-            {"target": "desk", "browser": "b", "date": "2026-12-27 10:00 PST", "results": [works, works, works, {**flawed, "fault": True}]},
-            {"target": "phone", "browser": "b", "date": "2026-12-27 10:09 PST", "results": [works, broken, off, flawed]},
+            {"target": "desk", "browser": "b", "date": "2026-12-27 10:00 PST", "results": [works, works, works, {**flawed, "fault": True}], "left": ["lease a1 is still on"]},
+            {"target": "phone", "browser": "b", "date": "2026-12-27 10:09 PST", "results": [works, broken, off, {**flawed, "away": True}]},
             {"target": "lost", "browser": "", "date": "", "results": [out, off, off, off]}]}))
     drafted = findings("--draft", walked).stdout
     draft = tomllib.loads(drafted)
@@ -117,7 +117,8 @@ with tempfile.TemporaryDirectory(prefix="findings-") as tmp:
           [(c["what"], c["on"], c["result"]) for c in draft["checked"]] == [
               (names[0], ["desk", "phone"], "works"), (names[0], ["lost"], "left out"), (names[1], ["desk"], "works"), (names[1], ["lost"], "not tried"),
               (names[2], ["desk"], "works"), (names[2], ["phone", "lost"], "not tried"),
-              (names[3], ["phone"], "has a problem"), (names[3], ["lost"], "not tried")], drafted)
+              (names[3], ["phone"], "has a problem, its page not looked over"), (names[3], ["lost"], "not tried"),
+              ("The end of the walk", ["desk"], "may have left something running: lease a1 is still on")], drafted)
     file = walked / "f.toml"
     file.write_text(drafted)
     ran = findings(file, "--out", tmp / "drafted")
@@ -128,6 +129,10 @@ with tempfile.TemporaryDirectory(prefix="findings-") as tmp:
     ran = findings(file, "--out", tmp / "drafted")
     check("a draft that's filled in makes a page, with the walk's picture",
           ran.returncode == 0 and (tmp / "drafted/1-1.png").exists(), ran.stderr)
+    (walked / "results.json").write_text(json.dumps({"walk": "shop", "date": "2026-12-27 10:00 PST", "steps": ["Pay"],
+                                                     "targets": [{"target": "desk", "results": [works]}]}))
+    ran = findings("--draft", walked)
+    check("the first walks' form is read too", 'date = "2026-12-27"' in ran.stdout and 'result = "works"' in ran.stdout, ran.stderr)
     (walked / "results.json").write_text("[]")
     ran = findings("--draft", walked)
     check("what isn't a walk's is refused", ran.returncode == 2 and "isn't a walk's" in ran.stderr and not ran.stdout, ran.stderr)

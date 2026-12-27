@@ -26,7 +26,7 @@ from urllib.parse import quote, quote_plus
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent.parent))
-from shotbox import walk, webdriver  # noqa: E402
+from shotbox import leftover, walk, webdriver  # noqa: E402
 
 SB = str(HERE.parent.parent / "bin/shotbox")
 SECRET = 'hunter2 "<&> pass'
@@ -78,6 +78,10 @@ PAGES = {
         <button style="top:1700px">Excused</button><div class=toast style="position:absolute;top:1700px;width:90px;height:40px;background:red">Toast</div>
         <button style="top:2950px">Last</button><div style="position:fixed;bottom:0;height:200px;width:100%;background:blue">Bar</div>
         <button style="top:2000px">Behind</button><div role=dialog style="position:absolute;top:2000px;width:90px;height:40px;background:red">Asks</div>""",
+    # One box scrolls itself, out of the way; or one is all there is to scroll.
+    "/itself": """<body style="margin:0"><div id=box style="height:60px;width:90px;overflow:auto"><p style="height:9000px">Off</p></div>
+        <script>setInterval(() => { box.scrollTop += 20; }, 50)</script>""",
+    "/inner": """<!doctype html><body style="margin:0"><div style="height:100vh;overflow:auto"><p style="height:3000px">Long</p></div>""",
     "/noisy": """<script>console.error('the reason')</script>""",
     "/long": """<label>Password <input type=password onblur="for (let n = 230; n < 300; n += 3) console.error('x'.repeat(n) + this.value)"></label>""",
     "/links": """<style>body{height:3000px}</style><button style="position:absolute;top:2500px" onclick="out.textContent='Done'">Far</button>
@@ -330,8 +334,14 @@ def real(b, driver):
     got = b.walk([{"name": "x", "go": "/covered", "scroll": -300, "within": 1}, {"name": "Box", "go": "/fine", "apart": True},
                   {"name": "Short", "go": "/", "scroll": 300, "within": 1}], "one")
     check(got == (1, [[B, W, B]]) and "the scroll moved nothing" in b.why(0), f"a scroll that moves nothing is broken {got} {b.why(0)}")
+    got = b.walk([{"name": "x", "go": "/itself", "scroll": 300, "within": 1}, {"name": "Inner", "go": "/inner", "scroll": 300, "apart": True},
+                  {"name": "Back", "scroll": 300}], "one")
+    check(got == (1, [[B, W, W]]), f"what scrolls itself elsewhere isn't our scroll, and a box in the middle is {got} {b.why(0)}{b.why(1)}")
     got = b.walk([{"name": "x", "go": "/covered", "away": True}, {"name": "Back", "see": "under"}], "one", checks={})
     check(got == (1, [[W, F]]), f"a page that's away isn't looked over until it's back {got} {b.why(0)}")
+    got = b.walk([{"name": "x", "go": "/wide", "away": True}], "one", checks={})
+    said = "and not where the page was away, in step 1"
+    check(got == (0, [[W]]) and said in b.said and said in b.page and "wasn't looked over" in b.why(0), f"and that is said {got} {b.said}")
 
     links = {"name": "x", "go": "/links", "mark": "a"}
     got = b.walk([links, {"name": "Far", "tap": "Far", "still": "a", "see": "Done"}], "one")
@@ -585,8 +595,23 @@ def groups(b, driver):
             raise walk.SessionError("lease abc is still on")
     with mock.patch.object(walk.targets, "main", stuck), mock.patch.dict(os.environ, b.env), contextlib.redirect_stdout(io.StringIO()):
         status = walk.main(b.command([{"name": "x", "go": "/"}], "one")[2:])
-    check((status, b.headline()) == (2, "Nothing wrong found in the 1 taken; one's lease didn't end")
+    check((status, b.headline()) == (2, "Nothing wrong found in the 1 taken; one may have left something running")
           and "lease abc is still on" in (b.out / "index.html").read_text(), f"a lease that didn't end is told {status} {b.headline()}")
+
+    unguarded = step("pkill -9 -P $PPID -f leftover.py; {} & until test -s " + str(child) + "; do sleep .1; done")
+    got = b.walk(unguarded, "one")
+    check(got == (0, [[W]]) and ended(child.read_text()), f"with its guard killed, a walk ends what it started itself {got}")
+    child.unlink()
+    with mock.patch.object(leftover, "end", lambda *_: False), mock.patch.dict(os.environ, b.env), contextlib.redirect_stdout(io.StringIO()):
+        status = walk.main(b.command(unguarded, "one")[2:])
+    check((status, b.headline()) == (2, "Nothing wrong found in the 1 taken; one may have left something running")
+          and "goes on" in (b.out / "index.html").read_text(), f"and tells what it couldn't end {status} {b.headline()}")
+    os.kill(int(child.read_text()), signal.SIGKILL)
+    word = f"{b.tmp.name}-{time.time()}"
+    sleeper = subprocess.Popen(["sleep", "300"], env={"WORD": word}, start_new_session=True)
+    with mock.patch.object(leftover, "END_S", 0.2), mock.patch.object(leftover.signal, "pidfd_send_signal"):
+        gave_up = leftover.end(word.encode(), 0)
+    check(gave_up is False and leftover.end(word.encode(), 0) is True and sleeper.wait() == -signal.SIGKILL, "giving up isn't told as done")
 
 
 def commands(b, driver):

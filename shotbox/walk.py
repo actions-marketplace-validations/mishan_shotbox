@@ -161,9 +161,15 @@ for (const e of modal ? all(modal) : every) {
 if (!stays) scrollTo({ left: from[0], top: from[1], behavior: 'instant' });
 return [found, unseen];
 """
-# How far everything on it is scrolled.
-SCROLLS = SCRIPT + r"""
-return [[scrollX, scrollY], ...all(document).filter((e) => e.scrollLeft || e.scrollTop).map((e) => [e.scrollLeft, e.scrollTop])].join();
+# What a wheel or a finger in the middle of the page could scroll.
+UNDER = r"""
+const boxes = new Set([document.scrollingElement]), x = innerWidth / 2;
+for (const y of [.25, .5, .75].map((part) => innerHeight * part)) {
+    let e = document.elementFromPoint(x, y);
+    for (let in_; (in_ = e?.shadowRoot?.elementFromPoint(x, y)) && in_ !== e;) e = in_;
+    for (; e; e = e.parentElement || e.getRootNode().host) boxes.add(e);
+}
+return [...boxes].filter(Boolean);
 """
 # Those that can be seen, or all, as a box can be drawn by its label.
 CHOSEN = SCRIPT + r"""
@@ -491,11 +497,12 @@ def do(browser, site, step, secrets, folder, slow):
     if "act" in step:
         browser.act(*step["act"])
     if "scroll" in step:
-        was = browser.run(SCROLLS)
+        tops, under = "return arguments[0].map((e) => e.scrollTop);", browser.run(UNDER)
+        was = browser.run(tops, under)
         browser.scroll(step["scroll"])
 
         def scrolled():
-            if browser.run(SCROLLS) == was:
+            if not any((now - then) * step["scroll"] > 0 for then, now in zip(was, browser.run(tops, under))):
                 raise Broken("the scroll moved nothing")
         until(within, scrolled)
     for what, there in (("see", True), ("gone", False)):
@@ -617,6 +624,9 @@ def one_step(browser, n, site, step, secrets, path, folder, checks, told, slow):
     if "why" in got:
         got["why"] = brief(got["why"], secrets)
     judge(got, n, wrong, missed, told, secrets)
+    if checks is not None and step.get("away"):
+        got["away"] = True
+        got["why"] = "; ".join(filter(None, [got.get("why"), "its page was away, and wasn't looked over"]))
     if lost:
         got["silent"] = True
     return got
@@ -684,7 +694,17 @@ def leased(name, site, column):
         try:
             targets.main(["down", got["lease"]])
         except Exception as e:
-            column["left"] = because(e)
+            column.setdefault("left", []).append(because(e))
+
+
+@contextlib.contextmanager
+def guarded(column):
+    guard = leftover.Guard()
+    try:
+        yield guard
+    finally:
+        if not guard.close():
+            column.setdefault("left", []).append(f"some of what the walk started goes on: it has {leftover.NAME} in its environment, or --shotbox-walk= in its command line")
 
 
 def left_out(step, name, short):
@@ -708,7 +728,7 @@ def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow
         results[n:] = [{"result": NOT_TRIED, "why": brief(why, secrets)} for _ in results[n:]]
     n = last = 0
     try:
-        with leased(name, site, column) as got, contextlib.closing(leftover.Guard()) as guard:
+        with leased(name, site, column) as got, guarded(column) as guard:
             browser = Leased(got, guard)
             column["browser"] = browser.name
             try:
@@ -760,7 +780,7 @@ def sentence(columns):
         if any(n for _, n in on):
             said.append(f"{sum(n for _, n in on)} of {len(every)} {what}: "
                         + ", ".join(f"{n} on {t}" for t, n in on if n))
-    said += [f"{c['target']}'s lease didn't end" for c in columns if "left" in c]
+    said += [f"{c['target']} may have left something running" for c in columns if "left" in c]
     taken = every.count(WORKS) + every.count(UNSURE)
     if taken and said and not any(is_(r, what) for c in columns for r in c["results"] for what in (BROKEN, FLAWED)):
         said.insert(0, f"Nothing wrong found in the {taken} taken")
@@ -781,9 +801,11 @@ def pace(report):
 def looked(report):
     walked = [c for c in report["targets"] if "looked_over" in c]
     not_ = [c["target"] for c in walked if not c["looked_over"]]
+    away = sorted({n for c in walked for n, r in enumerate(c["results"], 1) if "away" in r})
+    left = f", and not where the page was away, in step{'s' * (len(away) > 1)} {', '.join(map(str, away))}" if away else ""
     if not not_:
         some = any("unchecked" in r for c in report["targets"] for r in c["results"])
-        return f"each page looked over for {', '.join(LOOKS)}" + (", but where a step says not checked" if some else "")
+        return f"each page looked over for {', '.join(LOOKS)}" + (", but where a step says not checked" if some else "") + left
     return "pages not looked over, as the walk has no [checks]" + (f": {', '.join(not_)}" if len(not_) < len(walked) else "")
 
 
@@ -813,7 +835,7 @@ def html(report):
     unstarted = "\n".join(
         f'<section class="card off"><h3>All of {c["target"]}</h3>{mark(r)}{why(r)}</section>'
         for c in columns for r in c["results"][:1] if all(r["result"] == NOT_TRIED for r in c["results"]))
-    unstarted += "".join(f"""<section class="card"><h3>{c['target']}'s lease didn't end</h3><p>{escape(c['left'])}</p></section>"""
+    unstarted += "".join(f"""<section class="card"><h3>{c['target']} may have left something running</h3><p>{escape('; '.join(c['left']))}</p></section>"""
                          for c in columns if "left" in c)
     skipped = []
     for c in columns:
