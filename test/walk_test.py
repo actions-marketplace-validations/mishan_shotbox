@@ -723,7 +723,7 @@ def groups(b, driver):
     check((status, b.headline()) == (2, "Nothing wrong found in the 1 taken; one may have left something running")
           and "lease abc is still on" in (b.out / "index.html").read_text(), f"a lease that didn't end is told {status} {b.headline()}")
 
-    unguarded = step("pkill -9 -P $PPID -f leftover.py; {} & until test -s " + str(child) + "; do sleep .1; done")
+    unguarded = step("pkill -9 -P $PPID -f leftover[.]py; {} & until test -s " + str(child) + "; do sleep .1; done")
     got = b.walk(unguarded, "one")
     check(got == (0, [[W]]) and ended(child.read_text()), f"with its guard killed, a walk ends what it started itself {got}")
     child.unlink()
