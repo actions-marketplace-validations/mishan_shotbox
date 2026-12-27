@@ -15,6 +15,7 @@ from itertools import chain
 from pathlib import Path
 
 from .session import SessionError, own_network
+from .targets import no_nft
 
 SERIAL = "emulator-5554"    # in a network of the lease's own, so always free
 CHROME = "com.android.chrome"
@@ -70,8 +71,8 @@ class Android:
                      self.sdk / "system-images" / self.image / "system.img"):
             if not path.exists():
                 return f"there's no {path}"
-        if not shutil.which("nft", path=f"{os.environ['PATH']}:/usr/sbin"):
-            return "there's no nft: install nftables"
+        if why := no_nft():
+            return why
         if not os.access("/dev/kvm", os.R_OK | os.W_OK):
             return "/dev/kvm isn't there, or isn't yours to use"
 

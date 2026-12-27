@@ -51,6 +51,17 @@ class Fake:
         return " ".join(args)
 
 
+class Deaf(Fake):
+    """One whose end in order never comes."""
+
+    def __init__(self, conf):
+        super().__init__(conf)
+        sys.modules["__main__"].STOP_S = 2      # in the keeper, that's shotbox.targets
+
+    def stop(self):
+        time.sleep(300)
+
+
 def check(ok, what):
     global fails
     print(("ok    " if ok else "FAIL  ") + what, flush=True)
@@ -245,7 +256,7 @@ def main(tmp):
     check("--net loopback needs bubblewrap" in r.stderr, f"--net loopback's error names it {r.stderr}")
     pid = tmp / "pid"
     (tmp / "shotbox").mkdir()
-    (tmp / "shotbox/targets.toml").write_text("".join(
+    (tmp / "shotbox/targets.toml").write_text(f'[deaf]\nkind = "targets_test:Deaf"\npid = "{pid}"\n' + "".join(
         f'[{name}]\nkind = "targets_test:Fake"\npid = "{pid}"\n{more}\n' for name, more in (
             ("one", ""), ("breaks", "breaks = true"), ("hangs", "hangs = true"),
             ("big", "memory_gb = 99999"),
@@ -298,6 +309,12 @@ def main(tmp):
         owner.kill()
         owner.wait()
         check(gone(), "a lease ends with its owner")
+        owner = subprocess.Popen(["sleep", "300"])
+        r = sb("up", "deaf", "--owner", str(owner.pid))
+        check(r.returncode == 0 and not gone(1), f"one that's to end in order starts {r.stderr}")
+        owner.kill()
+        owner.wait()
+        check(gone(), "and ends with its owner though its keeper can't")
         r = sb("up", "one", "--for", "5s")
         check(r.returncode == 0 and gone(15), "a lease ends at its time limit")
 

@@ -34,6 +34,10 @@
 
 ### Added
 
+- A target of the kind `browser` is one of this machine's, in a sealed session
+  that reaches only the ports it's lent; `target found` prints those that can
+  be driven, and `target --config FILE` takes the targets from another file.
+
 - `shotbox findings FILE.toml --out DIR` checks what testing found and
   makes one page of it; `--draft` starts the file from a walk's results.
 

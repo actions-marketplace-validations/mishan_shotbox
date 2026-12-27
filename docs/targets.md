@@ -1,10 +1,12 @@
 # Targets
 
 `shotbox target` lends a test a clean machine with a real browser on it.
-Today that is an Android phone in the emulator, with its own Chrome.
+That is an Android phone in the emulator, with its own Chrome, or a browser of
+this machine in a sealed session.
 
 ```sh
 shotbox target list                      # what's in the config, and whether it could start now
+shotbox target found                     # the browsers here that can be driven, as tables for the config
 shotbox target up phone --port 8000      # prints JSON once a press works
 shotbox target act LEASE rotate landscape
 shotbox target down LEASE                # or --all
@@ -33,6 +35,22 @@ cores = 3
 It needs Python 3.11, the user's systemd, bubblewrap, nftables and `/dev/kvm`. The
 image has to be one whose Chrome lets itself be debugged, as `google_apis`
 ones do. The wrong chromedriver fails `up`, which says which Chrome it met.
+
+A browser of this machine, started by its driver in a sealed session:
+
+```toml
+[chrome]
+kind = "browser"
+driver = "/opt/chromedriver/chromedriver"   # of its Chrome's major version; or geckodriver, 0.30 or later
+capabilities = {}                           # to ask for besides
+window = [1280, 800]
+```
+
+It reaches the ports it was lent and nothing else, so `--internet` fails, and
+its sound goes nowhere. Its pages can't reach its driver, which would start any
+program for them. It needs what a session with `--net loopback` does, and
+nftables. `shotbox doctor` says what's missing to drive Chrome and Firefox, and
+where to get it.
 
 A browser that's already running, on this machine or another, is a target too:
 
@@ -101,6 +119,9 @@ A secret is typed by WebDriver all the same, as an action's words can be read
 by any program on the machine, and so are a step's two taps with `again`. What
 was typed is read back: its letters and digits must be all that the field gained.
 
+`--config FILE`, for `list` and `up`, takes the targets from another file. A
+line above its tables, `use = ["phone"]`, adds those of your own config.
+
 ## Leases
 
 A lease ends at `down`, or when its time is up, counted from asking
@@ -118,7 +139,8 @@ set to this machine's.
 
 ## Its network
 
-This is of the `android` kind; nothing seals the others. The phone reaches the ports it was given and nothing else: not this
+This is of the `android` kind; `browser` is lent its ports alone, and nothing
+seals the others. The phone reaches the ports it was given and nothing else: not this
 machine's others, the LAN or the internet. `--internet` lets it reach the
 web, ports 80 and 443, by an HTTP proxy that refuses this machine and its
 networks. What ignores the system's proxy, and IPv6, stay cut off. One way
