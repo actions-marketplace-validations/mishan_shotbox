@@ -28,6 +28,7 @@
     shotbox check --window RE [-- COMMAND...]       its names, contrast and Tab order, together
     shotbox target list | up NAME | act | down      a clean phone's browser, on a lease
     shotbox walk WALK.toml --on TARGET --out DIR    the same steps in each target's browser, on one page
+    shotbox findings FILE.toml --out DIR            what testing found, checked and made one page
     shotbox mcp [--allow FILE]                      sessions for an agent, over MCP (stdio)
     shotbox doctor                                  what's here of what each command needs
     shotbox --version                               which shotbox this is
@@ -62,7 +63,7 @@ import urllib.parse
 import wave
 from pathlib import Path
 
-from . import __version__, a11y, color, kept, mcp, mutation, pad, sound, targets, term, usage, walk, x, xtest
+from . import __version__, a11y, color, findings, kept, mcp, mutation, pad, sound, targets, term, usage, walk, x, xtest
 from . import check as checks
 from .screen import Screen, SessionError, Unchanged, drop_tree, hushed, mark_redacted, wheel
 from .session import NEEDS, Session, off_the_clock, unclocked
@@ -1838,7 +1839,7 @@ COMMANDS = {"run": cmd_run, "exec": cmd_exec, "shoot": cmd_shoot, "term": term.m
             "a11y": a11y.main,
             "mcp": mcp.main,
             "mutate": cmd_mutate, "check": cmd_check,
-            "target": targets.main, "walk": walk.main,
+            "target": targets.main, "walk": walk.main, "findings": findings.main,
             "start": kept.main, "spawn": cmd_spawn, "stop": cmd_stop,
             "sessions": cmd_sessions, "doctor": cmd_doctor}
 

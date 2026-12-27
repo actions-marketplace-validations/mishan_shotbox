@@ -288,7 +288,7 @@ set +e; python3 "$here/usage_test.py" > "$tmp/usage.log" 2>&1; st=$?; set -e
 cat "$tmp/usage.log"
 fails=$((fails + $(grep -c '^FAIL' "$tmp/usage.log" || true)))
 [ $st = 0 ] || grep -q "^FAIL" "$tmp/usage.log" || fail "usage_test.py: status $st"
-for t in targets_test walk_test android_target_test; do
+for t in targets_test walk_test findings_test android_target_test; do
   set +e; python3 "$here/$t.py" > "$tmp/$t.log" 2>&1; st=$?; set -e
   cat "$tmp/$t.log"
   fails=$((fails + $(grep -c '^FAIL' "$tmp/$t.log" || true)))
