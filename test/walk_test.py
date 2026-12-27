@@ -9,6 +9,7 @@ import contextlib
 import html
 import http.server
 import io
+import itertools
 import json
 import os
 import re
@@ -59,6 +60,12 @@ PAGES = {
     "/late": """<button onclick="this.textContent='Heard'">Tap</button><script>
         const [b] = document.querySelectorAll('button'), hears = b.onclick; b.onclick = null;
         setTimeout(() => { b.onclick = hears; window.up = 1; }, 1500)</script>""",
+    "/hand": """<a href="#x" onclick="out2.textContent='Tall pressed'" style="position:absolute;top:3000px;left:0;width:90px;height:2000px;display:block">Tall</a><p id=out2></p>
+        <label>Held <input value="was here"></label><label>Phone <input onkeyup="this.value = this.value.replace(/^(...)(...)(.*)$/, '($1) $2-$3')"></label><label>Name <input></label><label>Swapped <input onkeyup="const n = this.cloneNode(); n.value = this.value; n.removeAttribute('onkeyup'); this.replaceWith(n); n.focus()"></label><label>Shy <input style="position:absolute;top:100px;left:0" onchange="" onkeyup="if (this.value === 'shy') this.value = 'shyshy'"></label><label>Password <input type=password></label><button style="position:absolute;top:300px;left:0;width:90px;height:40px">Under</button>
+        <div style="position:absolute;top:300px;left:0;width:90px;height:40px;background:red">Lid</div>
+        <button style="position:absolute;top:2500px" onclick="out.textContent='Pressed'">Far down</button><p id=out></p>""",
+    "/settles": """<body style="height:4000px" onscroll="setTimeout(() => settles.style.marginTop = '150px', 100)">
+        <button id=settles style="position:absolute;top:2500px" onclick="this.textContent='Done'">Far off</button>""",
     # All that's fine, and only looks wrong.
     "/fine": """<!doctype html><style>body{margin:0;overflow-x:hidden}.row{overflow-x:auto;display:flex;white-space:nowrap}.row p{margin:0 20px}</style>
         <div style="position:absolute;top:0;left:0;width:3000px;height:1px"></div>
@@ -82,6 +89,10 @@ PAGES = {
     "/itself": """<body style="margin:0"><div id=box style="height:60px;width:90px;overflow:auto"><p style="height:9000px">Off</p></div>
         <script>setInterval(() => { box.scrollTop += 20; }, 50)</script>""",
     "/inner": """<!doctype html><body style="margin:0"><div style="height:100vh;overflow:auto"><p style="height:3000px">Long</p></div>""",
+    "/host": """<button>Go</button><x-box><button>Light</button></x-box><script>
+        document.querySelector('x-box').attachShadow({ mode: 'open' }).innerHTML =
+            `<slot></slot><button onclick="this.textContent='In'">Go</button><label>Name <input onchange="this.after('Hello ' + this.value)"></label>`;
+        </script><label>Name <input></label>""",
     "/noisy": """<script>console.error('the reason')</script>""",
     "/long": """<label>Password <input type=password onblur="for (let n = 230; n < 300; n += 3) console.error('x'.repeat(n) + this.value)"></label>""",
     "/links": """<style>body{height:3000px}</style><button style="position:absolute;top:2500px" onclick="out.textContent='Done'">Far</button>
@@ -318,6 +329,10 @@ def real(b, driver):
                   {"name": "Scoped", "tap": "Go", "in": "section", "see": "In", "gone": "Done"},
                   {"name": "By CSS", **rows, "tap": {"css": "button"}, "in": "section", "see": "In"}], "one")
     check(got == (1, [[W, W, F, W, W]]) and "a moved by" in b.why(2), f"what should be still, and isn't {got} {b.why(2)}")
+    host = {"name": "Host", "go": "/host", "in": "x-box", "within": 2, "apart": True}
+    got = b.walk([{**host, "tap": "Go", "see": "In"}, {**host, "tap": {"css": "label + button, slot + button"}, "see": "In"},
+                  {**host, "type": "Ann", "into": "Name", "press": "Tab", "see": "Hello Ann"}, {**host, "tap": "Light"}], "one")
+    check(got == (0, [[W] * 4]), f"in a shadow host is in its shadow, and its own children {got} {b.why(0)}")
     got = b.walk([{**rows, "mark": "li"}, {"name": "Shift", "tap": "Shift", "see": {"css": "hr"}},
                   {"name": "Late", "tap": "Stay", "still": "li"}], "one")
     check(got == (1, [[W, W, F]]), f"a mark is where still counts from {got} {b.why(2)}")
@@ -373,6 +388,133 @@ def real(b, driver):
         got = b.walk([{"name": "x", "go": page, **secret}], "one")
         check(got == (1, [[B]]) and "shows the secret PW" in b.why(0) and not b.leaks()
               and not [*b.out.glob("*.png")], f"no picture of a page that shows it: {page} {got}")
+
+
+def hand(driver, action, *args):
+    """A command target's `act`, on a desktop browser: what a finger does, by another client of its driver."""
+    session = f"{driver}/session/{webdriver.ask(driver + '/sessions')[0]['id']}"
+
+    def move(x, y, ms=0):
+        return {"type": "pointerMove", "duration": ms, "x": int(x), "y": int(y)}
+
+    def pointer(*moves):
+        webdriver.ask(session + "/actions", "POST", {"actions": [
+            {"type": "pointer", "id": "f", "parameters": {"pointerType": "touch"}, "actions": moves}]})
+    down, up = {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}
+    if action == "page":
+        print("0 0")
+    elif action == "keyboard":
+        focused = webdriver.ask(session + "/execute/sync", "POST", {"script":
+                                "return document.activeElement.matches('input')", "args": []})
+        print("shown" if focused else "hidden")
+    elif action == "touch":
+        pointer(move(*args), down, up)
+    elif action == "swipe":
+        pointer(move(*args[:2]), down, move(*args[2:], 300), up)
+    elif action == "keys":
+        webdriver.ask(session + "/actions", "POST", {"actions": [{"type": "key", "id": "k", "actions": [
+            {"type": t, "value": c} for c in args[0] for t in ("keyDown", "keyUp")]}]})
+    elif action == "hang":
+        Path(os.environ["HAND_LOG"]).with_name("hung").write_text(str(os.getpid()))
+        time.sleep(300)
+    elif action == "screenshot" and "BLIND" in os.environ:
+        sys.exit(int(os.environ["BLIND"]))
+    elif action == "leave":
+        Path(os.environ["HAND_LOG"]).with_name("left").write_text(" ".join(
+            str(subprocess.Popen(["sleep", "300"], start_new_session=away).pid) for away in (False, True)))
+    elif action == "screenshot":
+        Path(args[0]).write_bytes(base64.b64decode(webdriver.ask(session + "/screenshot")))
+    elif action == "call":
+        print("no service here")
+        sys.exit(77)
+    else:
+        sys.exit(f"no {action}")
+    with open(os.environ["HAND_LOG"], "a") as log:
+        print(action, *args, file=log)
+
+
+def by_hand(b, driver):
+    """A target whose own program starts it, and whose glass is touched."""
+    log = b.tmp / "hand.log"
+    up = f"echo '{json.dumps({'webdriver': driver['url'], 'capabilities': driver['capabilities']})}'; echo $$ $SHOTBOX_PORTS > {b.pid}; exec sleep 300"
+    command = {"kind": "command", "run": ["sh", "-c", up], "env": {"HAND_LOG": str(log)},
+               "act": [sys.executable, str(HERE), "hand", driver["url"]],
+               "actions": ["page", "touch", "swipe", "keys", "keyboard", "screenshot", "call", "fall", "leave"]}
+    b.targets(phone=command, dumb={**command, "run": ["echo", "hello"]}, gone={**command, "run": ["no-such-program"]})
+    got = b.walk([{"name": "Far", "go": "/hand", "tap": "Far down", "see": "Pressed"},
+                  {"name": "Type", "type": "two words", "into": "Name"},
+                  {"name": "Secret", "type": {"secret": "PW"}, "into": "Password"},
+                  {"name": "Act", "act": ["keys", "x"]}, {"name": "Falls", "act": ["fall"]},
+                  {"name": "Lid", "go": "/hand", "tap": "Under", "within": 2, "apart": True}], "phone")
+    did = log.read_text()
+    check(got == (1, [[W, W, W, W, B, B]]) and "lies over it" in b.why(5) and "no fall" in b.why(4),
+          f"taps, types and acts by hand {got} {b.why(3)}{b.why(4)}{b.why(5)}")
+    check(did.count("touch") == 3 and "keys two words" in did and "hunter2" not in did and did.count("screenshot") == 6 and "keys x" in did,
+          f"each by the target's own action, but for the secret {did.split()}")
+    pid, port = b.pid.read_text().split()
+    check(port == str(b.site) and ended(pid), "its program is told the port, and ends with the lease")
+    got = b.walk([{"name": "x", "go": "/hand", "mark": "button"}, {"name": "Far", "tap": "Far down", "still": "button"},
+                   {"name": "Shy", "type": "shy", "into": "Shy"}], "phone")
+    check(got[1] == [[W, W, B]] and 'and the field holds "shyshy"' in b.why(2),
+          f"what we scroll to press hasn't moved, and what is typed is read back {got} {b.why(1)}{b.why(2)}")
+    log.unlink()
+    got = b.walk([{"name": "Swapped", "go": "/hand", "type": "x", "into": "Swapped"}], "phone")
+    check(got == (1, [[B]]) and '"x" was typed, and' in b.why(0) and log.read_text().count("keys") == 1,
+          f"what can't be read back isn't typed again {got} {b.why(0)}; {log.read_text().split()}")
+    got = b.walk([{"name": "x", "go": "/covered", "mark": "body > *"}, {"name": "Swipe", "scroll": 300, "still": "body > *"}], "phone")
+    check(got[1] == [[W, F]] and re.search(r"moved by -[23]\d\d px", b.why(1)), f"a scroll is a swipe {got} {b.why(1)}")
+    got = b.walk([{"name": "Dash", "go": "/hand", "type": "-abc", "into": "Name"}, {"name": "Held", "type": "now", "into": "Held"},
+                  {"name": "Phone", "type": "5551234", "into": "Phone"}, {"name": "Tall", "tap": "Tall", "see": "Tall pressed"}], "phone")
+    check(got == (0, [[W] * 4]), f"a dash, a field with words in it, one set out by the page, and a link taller than the screen {got} "
+          f"{b.why(0)}{b.why(1)}{b.why(2)}{b.why(3)}")
+    log.unlink()
+    got = b.walk([{"name": "Far", "go": "/hand", "tap": "Far down"}], "phone", more=("--slow",))
+    check(got == (0, [[W]]) and "touch" in log.read_text() and b.results[0]["results"][0]["taps"] == 1,
+          f"a slow tap is the target's own finger's too, and counted {got} {b.why(0)}")
+    got = b.walk([{"name": "Settles", "go": "/settles", "tap": "Far off", "see": "Done", "within": 4}], "phone")
+    check(got == (0, [[W]]), f"a touch waits for what a scroll sets off {got} {b.why(0)}")
+    slow_ = {**command, "act_s": 2}
+    b.targets(phone={**slow_, "actions": [*command["actions"], "hang"]}, blind={**slow_, "env": {**command["env"], "BLIND": "0"}},
+              unable={**slow_, "env": {**command["env"], "BLIND": "77"}},
+              mute={**command, "run": ["sh", "-c", "sleep 300"], "start_s": 1})
+    got = b.walk([{"name": "Hang", "go": "/hand", "act": ["hang"]}], "phone", "blind", "mute")
+    check(got == (1, [[B], [B], [N]]) and "no end to it in 2 s" in b.why(0) and "said nothing in 1 s" in b.why(0, 2)
+          and ended(b.tmp.joinpath("hung").read_text()), f"what hangs or says nothing has an end {got} {b.why(0)}; {b.why(0, 2)}")
+    got = b.walk([{"name": "x", "go": "/hand"}, {"name": "On", "go": "/hand", "apart": True}], "blind")
+    check(got == (1, [[B, B]]) and "made no picture" in b.why(0), f"a picture that isn't there costs its step, not the page {got} {b.why(0)}")
+    got = b.walk([{"name": "x", "go": "/hand"}], "unable")
+    check(got == (2, [[N]]), f"a target that can't take pictures is no fault {got} {b.why(0)}")
+    (b.tmp / "near").mkdir()
+    (b.tmp / "near/up").write_text("#!/bin/sh\n" + up)
+    (b.tmp / "near/up").chmod(0o755)
+    near = {**command, "folder": str(b.tmp / "near")}
+    b.targets(phone={**near, "run": ["./up"]}, path={**near, "run": ["up"], "env": {**command["env"], "PATH": f".:{os.environ['PATH']}"}})
+    got = b.walk([{"name": "Marks", "go": "/hand", "type": "!?", "into": "Held"}], "phone", "path")
+    check(got == (0, [[W], [W]]), f"a program found from its folder, by its PATH too, and marks alone typed after words {got} {b.why(0)}{b.why(0, 1)}")
+    got = b.walk([{"name": "Leave", "go": "/hand", "act": ["leave"]}, {"name": "Ended", "within": 3, "after": [
+        "sh", "-c", f"for p in $(cat {b.tmp}/left); do ! kill -0 $p || exit 1; done"]}], "phone")
+    check(got == (0, [[W, W]]) and len((b.tmp / "left").read_text().split()) == 2,
+          f"what an action leaves running is ended with it, in a session of its own too {got} {b.why(1)}")
+    b.targets(phone=command, dumb={**command, "run": ["echo", "hello"]}, gone={**command, "run": ["no-such-program"]})
+    got = b.walk([{"name": "x", "go": "/"}, {"name": "Call", "act": ["call"]}, {"name": "Then", "go": "/"},
+                  {"name": "Fly", "go": "/", "act": ["fly"], "apart": True}, {"name": "On", "go": "/", "apart": True}], "phone")
+    check(got == (2, [[W, N, N, N, W]]) and "no service here" in b.why(1) and b.why(2) == "step 2 couldn't be tried"
+          and "doesn't support fly" in b.why(3) and "Nothing wrong found in the 2 taken" in b.page,
+          f"what the target can't do here isn't tried, and isn't a fault {got} {b.why(1)}; {b.why(2)}; {b.why(3)}")
+    b.walk([{"name": "x", "go": "/"}], "dumb", "gone")
+    check("said 'hello', not how to drive it" in b.why(0) and "there's no no-such-program" in b.why(0, 1),
+          f"a program that doesn't say how to drive it, or isn't there {b.why(0)}; {b.why(0, 1)}")
+    # Last, as the driver goes on telling of a session whose browser is gone.
+    b.tmp.joinpath("hung").unlink()
+    b.targets(phone={**command, "actions": [*command["actions"], "hang"]})
+    proc = subprocess.Popen(b.command([{"name": "Hang", "go": "/hand", "act": ["hang"]}], "phone"), env=b.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(200):
+        if b.tmp.joinpath("hung").exists():
+            break
+        time.sleep(0.1)
+    proc.kill()
+    proc.wait()
+    check(ended(b.tmp.joinpath("hung").read_text()) and ended(b.pid.read_text().split()[0]), "a walk that's killed leaves no action, and its target ends")
 
 
 def honest(b, driver):
@@ -821,6 +963,15 @@ def secrets():
     check(not told, f"and with any whitespace in it {told}")
 
 
+def typed_into():
+    words = ["".join(w) for n in range(5) for w in itertools.product("ab", repeat=n)]
+    put = {(had, text): {text, *(had[:n] + text + had[n:] for n in range(len(had) + 1))} for had in words for text in words[1:7]}
+    wrong = [(v, *k) for k, right in put.items() for v in words if walk.holds(v, *k) != (v in right)]
+    check(not wrong, f"what was typed is found wherever it went in, and only there {wrong[:3]}")
+    long, start = "a" * 2 ** 20, time.monotonic()
+    check(walk.holds(long + "z", long, "z") and not walk.holds(long, long, "z") and time.monotonic() - start < 5, "a long text's end is found at once")
+
+
 def refused(b, driver):
     b.targets(one=driver)
     go = {"name": "x", "go": "/"}
@@ -859,6 +1010,7 @@ def main():
         b = Bench(Path(tmp))
         fake = {"url": f"http://127.0.0.1:{serve(StandIn)}"}
         secrets()
+        typed_into()
         refused(b, fake)
         stand_in(b, fake)
         commands(b, fake)
@@ -873,6 +1025,7 @@ def main():
                 "binary": chrome, "args": ["--headless=new", "--window-size=900,700"]}}}
             real(b, driver)
             slow(b, driver)
+            by_hand(b, driver)
             honest(b, driver)
             left_over(b, program, ["--disable-build-check"], driver["capabilities"])
         gecko, firefox = os.environ.get("SHOTBOX_GECKODRIVER") or shutil.which("geckodriver"), os.environ.get("SHOTBOX_FIREFOX") or shutil.which("firefox")
@@ -889,6 +1042,8 @@ def main():
 
 hung, asked, closed = threading.Event(), [], []
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["hand"]:
+        sys.exit(hand(*sys.argv[2:]))
     not_run = main()
     print(f"{'skip' if not_run else '    '}  walk: {checks} checks, {fails} failed" + (f"; NOT RUN: {not_run}" if not_run else ""))
     sys.exit(bool(fails))
