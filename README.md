@@ -189,6 +189,7 @@ shotbox stop ed
 | [`mutate`](https://github.com/mishan/shotbox/blob/main/docs/mutate.md) | runs a browser test against small changes to its page: is it brittle, or blind? |
 | [`target`](https://github.com/mishan/shotbox/blob/main/docs/targets.md) | lends a test a clean Android phone, with its real Chrome, for WebDriver to drive |
 | [`walk`](https://github.com/mishan/shotbox/blob/main/docs/walk.md) | takes the same steps in each target's browser, and makes one page of what works, what's broken and what wasn't tried |
+| [`findings`](https://github.com/mishan/shotbox/blob/main/docs/findings.md) | checks that what testing found is written up completely, and makes one page of it |
 | [`mcp`](https://github.com/mishan/shotbox/blob/main/docs/mcp.md) | sessions for an agent, over MCP |
 | [`doctor`](https://github.com/mishan/shotbox/blob/main/docs/commands.md#needs) | what's here of what each command needs |
 

@@ -128,7 +128,8 @@ def main():
     if not NAME:
         print("skip  target's Android phone: SHOTBOX_ANDROID names no target in the config")
         return 0
-    why = targets.adapter(NAME, targets.config()[NAME]).lacks()
+    phone = targets.adapter(NAME, targets.config()[NAME])
+    why = phone.lacks()
     if why:
         print(f"skip  target's Android phone: {why}")
         return 0
@@ -146,6 +147,9 @@ def main():
 
     got, sh = up("--port", str(port))
     check(reaches(sh, "localhost", port), "the guest reaches the port it was given")
+    want = phone.ram_mb
+    total = int(sh("grep MemTotal /proc/meminfo").split()[1]) // 1024
+    check(want * 0.8 < total <= want, f"the phone has the {want} MB it's given: {total} MB")
     # What it tries is really there to be reached, from out here.
     for host in ("127.0.0.1", here):
         with urllib.request.urlopen(f"http://{host}:{other}/", timeout=5) as r:
@@ -165,8 +169,25 @@ def main():
           f"of what listens beside the emulator, {ports}, the guest reaches none: {out}")
     seen = Path(f"/proc/{pid}/root")
     hidden = [d for d in (Path.home(), Path("/run/user"), Path("/var")) if any(d.iterdir())]
-    out = [str(d) for d in hidden if len([*(seen / str(d)[1:]).glob("*")]) > 1]
-    check(hidden and not out, f"the emulator doesn't see {hidden}: {out}")
+    # What it's given, written down here apart from view(): the SDK, what
+    # links in it lead to, chromedriver, the base and its scratch folder;
+    # and of what's above them, only the folders on the way.
+    scratch = next(Path(v[7:]) for v in Path(f"/proc/{pid}/environ").read_bytes().decode().split("\0")
+                   if v.startswith("TMPDIR="))
+    given = [p.resolve() for p in (phone.sdk, *phone.sdk.iterdir(), phone.driver, base, scratch)]
+
+    def leaks(d):
+        inside = seen / str(d)[1:]
+        for p in inside.iterdir() if inside.is_dir() else ():
+            real = d / p.name
+            if any(real.is_relative_to(g) for g in given):
+                continue
+            if any(g.is_relative_to(real) for g in given):
+                yield from leaks(real)
+            else:
+                yield str(real)
+    out = [x for d in hidden for x in leaks(d)]
+    check(hidden and not out, f"the emulator sees nothing in {hidden} but what it's given: {out}")
     # A read-only one can still be connected to, and some, as docker's, give root.
     rows = Path("/proc/net/unix").read_text().splitlines()[1:]
     sockets = {r.split()[7] for r in rows if len(r.split()) > 7 and r.split()[7][0] == "/"}
@@ -203,7 +224,7 @@ def main():
     act("rotate", "portrait")
     check(soon(lambda: js("innerWidth < innerHeight")), "rotate portrait turns it back")
     time.sleep(1)
-    sh("input tap 540 1700")
+    sh("input tap 540 1100")
     act("permission", "deny")
     check(soon(lambda: ask(got, "GET", s + "/title") == "1"), "permission deny reaches the page")
     with tempfile.TemporaryDirectory() as d:
@@ -234,7 +255,7 @@ def main():
     check("Example" in ask(got, "GET", s + "/title"), "and so does its browser")
     ask(got, "POST", s + "/url", {"url": f"http://localhost:{port}/"})
     time.sleep(1)
-    sh("input tap 540 1700")
+    sh("input tap 540 1100")
     r = sb("act", got["lease"], "permission", "allow")
     state = "return navigator.permissions.query({name: 'geolocation'}).then(p => p.state)"
     check(soon(lambda: ask(got, "POST", s + "/execute/sync", {"script": state, "args": []})

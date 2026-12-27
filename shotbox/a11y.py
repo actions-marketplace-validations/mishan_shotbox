@@ -15,7 +15,6 @@ desktop's. `record` is the session's announcement recorder; `node` and
 `idle` are what `shotbox wait node` and `wait idle` run.
 """
 
-import argparse
 import base64
 import collections
 import difflib
@@ -34,6 +33,7 @@ from functools import cache
 from pathlib import Path
 
 from . import color, picture, wl, x, xtest
+from .options import Parser
 from .screen import Screen, SessionError, hushed, wait_for, wheel
 from .session import ATSPI, bindings, pango_cairo
 
@@ -4520,9 +4520,9 @@ def saved_contrast(d):
 
 
 def read(argv):
-    p = argparse.ArgumentParser(prog="shotbox a11y",
-                                description="Inside `shotbox run --a11y`: read the "
-                                            "accessible tree, as a screen reader does.")
+    p = Parser(prog="shotbox a11y",
+               description="Inside `shotbox run --a11y`: read the "
+                           "accessible tree, as a screen reader does.")
     sub = p.add_subparsers(dest="what", required=True,
                            metavar="{tree,diff,lint,tabwalk,click,scroll,contrast,speak}")
     t = sub.add_parser("tree", help="the tree, a node a line, indented")
