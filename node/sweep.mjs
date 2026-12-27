@@ -167,19 +167,29 @@ const crop = async (page, { selector, box, spot }, file) =>
         at = { x, y, width: box.x + box.width - x, height: box.y + box.height - y };
     }
 
-    if (at.y < 0 || at.y + Math.min(at.height, CROP.height) > h || at.x < 0 || at.x >= w)
+    const away = at.y < 0 || at.y + Math.min(at.height, CROP.height) > h || at.x < 0 || at.x >= w;
+    if (away || spot)
     {
-        moved = await page.locator(selector).evaluateHandle((e, spot) =>
+        moved = await page.locator(selector).evaluateHandle((e, { spot, away }) =>
         {
             const was = [], from = e.getBoundingClientRect(), by = () => { const r = e.getBoundingClientRect(); return [r.x - from.x, r.y - from.y]; };
             for (let a = e; a; a = a.assignedSlot ?? a.parentElement ?? a.getRootNode().host)
                 was.push([a, a.scrollLeft, a.scrollTop]);
-            e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-            /* It can be far from its link's own words. */
-            if (spot)
-                scrollBy({ top: spot.y + by()[1] - innerHeight / 2, behavior: 'instant' });
+            if (!spot)
+                e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+            /* It can be far from its link's own words, in a scroller too. */
+            for (const [a] of spot ? was : [])
+            {
+                const page = a === document.scrollingElement, s = getComputedStyle(a);
+                if (!page && (a === document.documentElement || a === document.body || !/auto|scroll/.test(s.overflowX + s.overflowY)))
+                    continue;
+                const { x, y, width, height } = page ? { x: 0, y: 0, width: innerWidth, height: innerHeight } : a.getBoundingClientRect();
+                const [dx, dy] = by(), left = spot.x + dx - x, top = spot.y + dy - y;
+                a.scrollBy({ left: left > 0 && left < width ? 0 : left - width / 2,
+                    top: top > 0 && top < height && !(page && away) ? 0 : top - height / 2, behavior: 'instant' });
+            }
             return { was, by: by() };
-        }, spot);
+        }, { spot, away });
     }
 
     try
@@ -315,11 +325,13 @@ export async function sweep (context, pages, {
        nor whether it's where an ignore or a group belongs. */
     const blind = each([...faults.values()].filter((f) => f.kind === 'page').flatMap((f) => f.views), (v) => v.page);
     const names = pages.map((p) => p.name);
+    /* The key of the same fault as layout() has it. */
+    const bare = (key) => { const [page] = about(key, names); return page && key.startsWith(`${page}: spots `) ? `${page}: ${key.slice(page.length + 8)}` : key; };
     /* Found by layout() too, it's as layout() has it. */
     for (const [key, f] of [...faults])
     {
-        const [page] = about(key, names), plain = page && key.startsWith(`${page}: spots `) && `${page}: ${key.slice(page.length + 8)}`;
-        if (plain && faults.has(plain))
+        const plain = bare(key);
+        if (plain !== key && faults.has(plain))
         {
             faults.set(plain, { ...f, key: plain, views: each([...f.views, ...faults.get(plain).views], (v) => v) });
             faults.delete(key);
@@ -328,7 +340,7 @@ export async function sweep (context, pages, {
     /* What spots() didn't ask about this time, or can't tell now. */
     const unasked = (key) =>
     {
-        const [page] = about(key, names), id = page && key.startsWith(`${page}: spots `) && key.slice(page.length + 8);
+        const [page] = about(key, names), id = bare(key) !== key && key.slice(page.length + 8);
         const by = id && id.slice(id.indexOf(' ') + 1);
         /* `body > p' is asked about though `body > p > a' wasn't. */
         return untold.has(key) || by && (!pressed || [...partial.get(page) ?? []].some((s) => !s || by === s || by.startsWith(`${s} `) && by[s.length + 1] !== '>'));
@@ -351,13 +363,16 @@ export async function sweep (context, pages, {
     const wrong = merged(faults), notes = merged(unsure, (f) => ` ${f.detail}`);
     const list = [...wrong, ...differences(views, groups).map(({ views: v, ...f }) => ({ ...f, pages: each(v, (w) => w.page), where: where(v, views), crop: null }))];
     const keys = new Set(list.flatMap((f) => f.keys));
-    const kept = [...before, ...old].filter((k) => !keys.has(k) && unasked(k));
+    /* Which of the two found it can change with how much is covered. */
+    const same = (list) => { const all = new Set([...list].map(bare)); return (k) => all.has(bare(k)); };
+    const found = same(keys), had = same(before), untouched = [...before, ...old].filter((k) => !keys.has(k) && unasked(k));
+    const kept = untouched.filter((k) => !found(k)), held = same(kept);
     /* A list made while a page was down would lose what's known of it. */
     if (known && save && !blind.length)
-        await fs.writeFile(known, `${JSON.stringify([...keys, ...kept].sort(), null, 1)}\n`);
+        await fs.writeFile(known, `${JSON.stringify([...keys, ...untouched].sort(), null, 1)}\n`);
     /* A page that couldn't be looked at is never an old story. */
-    const fresh = list.filter((f) => f.kind === 'page' || !save && f.keys.some((k) => !before.has(k)));
-    const gone = [...before].filter((k) => !keys.has(k) && !unknown(k));
+    const fresh = list.filter((f) => f.kind === 'page' || !save && f.keys.some((k) => !had(k)));
+    const gone = [...before].filter((k) => !found(k) && !held(k) && !unknown(k));
 
     /* Without spots(), nobody knows. */
     const whole = pressed ? !partial.size && !blind.length : null;

@@ -19,6 +19,7 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 
 import { sealed, spots, sweep } from '../node/index.mjs';
+import { settle } from '../node/visit.mjs';
 
 const engines = [], browsers = [];
 let seal, why = false;
@@ -222,6 +223,8 @@ const SCROLLED = [
         <script>new IntersectionObserver((all) => all.forEach((e) => e.isIntersecting && e.target.classList.add('in'))).observe(document.querySelector('.late'))</script>`, ['dead #bad1']],
     ['in view all along, but shown only by a scroll', `<p style="height:560px"></p><div id="late" style="visibility:hidden">${card(STACK, 'bad1')}</div><p style="height:2000px"></p>
         <script>addEventListener('scroll', () => { if (scrollY !== 505) document.querySelector('#late').style.visibility = ''; })</script>`, ['dead #bad1']],
+    ...['display:none', 'visibility:hidden', 'pointer-events:none'].map((how) => [`under a message that goes by ${how}`, `<div style="position:relative"><button>Send</button><i id="lid" style="position:absolute;inset:0"></i></div><p style="height:2000px"></p><button>Foot</button>
+        <script>addEventListener('scroll', () => { if (scrollY > 700) document.querySelector('#lid').style.cssText += ';${how}'; })</script>`, []]),
     ['under a message that goes', `<div style="position:relative"><button>Send</button><i id="lid" style="position:absolute;inset:0"></i></div><p style="height:2000px"></p><button>Foot</button>
         <script>addEventListener('scroll', () => scrollY > 700 && document.querySelector('#lid')?.remove())</script>`, []],
 ];
@@ -354,7 +357,7 @@ test('spots: with React, what hears a press, and what only looks as if it did', 
     const { resolve } = createRequire(import.meta.url), files = ['react', 'react-dom'].map((n) => path.join(path.dirname(resolve(`${n}/package.json`)), `umd/${n}.production.min.js`));
     const block = { className: 'open', style: { cursor: 'pointer', width: 200, height: 60 } };
 
-    for (const [what, onRow, onBlock, want] of [['itself', false, 'onPointerDown', [0, 0]], ['itself, a finger', false, 'onTouchStart', [0, 0]],
+    for (const [what, onRow, onBlock, want] of [['itself', false, 'onPointerDown', [0, 0]], ['itself, a finger', false, 'onTouchStart', [0, 0]], ['itself, twice', false, 'onDoubleClick', [0, 0]],
         ['what it is in', true, null, [0, 1]], ['nothing', false, null, [1, 0]], ['nothing, in a portal', false, null, [1, 0]]])
         await on('<main></main><aside></aside>', async (page) =>
         {
@@ -369,7 +372,7 @@ test('spots: with React, what hears a press, and what only looks as if it did', 
             await page.waitForSelector('.open');
             const { findings, notes } = await spots(page);
             assert.deepEqual([findings.length, notes.length], want, what);
-            await page.locator('.open').click();
+            await page.locator('.open').dblclick();
             await page.dispatchEvent('.open', 'touchstart');
             assert.equal(await page.evaluate(() => Boolean(window.pressed)), Boolean(onRow || onBlock));
         }, { only: browsers.slice(0, 1) });
@@ -442,6 +445,17 @@ test('spots: what never ends, or never comes in view, isn\'t waited for', { skip
         assert.ok(Date.now() - start < 2500, `${engine}: ${Date.now() - start} ms`);
         assert.match(notes[0].detail, /^30 of 50 .*: 30 out of view/);
         assert.ok(await page.evaluate(() => window.moves) < 120, engine);
+    });
+});
+
+test('settle: what a timeline of the page\'s own moves is waited for', { skip: why }, async () =>
+{
+    await on('<b>Moves</b>', async (page, engine) =>
+    {
+        await page.evaluate(() => { window.moves = new Animation(new KeyframeEffect(document.querySelector('b'), { opacity: [0, 1] }, 500), new DocumentTimeline()); window.moves.play(); });
+        assert.equal(await page.evaluate(() => window.moves.playState), 'running', engine);
+        await settle(page);
+        assert.equal(await page.evaluate(() => window.moves.playState), 'finished', engine);
     });
 });
 
@@ -616,6 +630,17 @@ test('sweep: spots, by its own list and with a picture of the spot', { skip: why
             const { gone, kept } = await sweep(context, pages, list);
             assert.deepEqual({ gone: gone.length, kept: kept.length }, want, `${by}`);
         }
+        /* It's the same fault whichever of them finds it. */
+        const told = async (by, options) => { site['/a'] = lid(by); const { fresh, gone, kept } = await sweep(context, pages, { ...list, ...options }); return [fresh, gone, kept].map((l) => l.length); };
+        for (const [was, now, pressed] of [[230, 0, true], [230, 0, false], [0, 230, true]])
+        {
+            await told(was, { spots: true, save: true });
+            assert.deepEqual(await told(now, { spots: pressed }), [0, 0, 0], `${was} to ${now}, ${pressed}`);
+        }
+        /* Nor lost by a save in between, when layout() sees it too. */
+        await told(230, { spots: true, save: true });
+        await told(0, { save: true });
+        assert.deepEqual(await told(230), [0, 0, 1]);
         site['/a'] = low;
 
         /* Two of one title each say their own. */
@@ -630,6 +655,14 @@ test('sweep: spots, by its own list and with a picture of the spot', { skip: why
         assert.equal(two.faults.length, 3);
         for (const f of two.faults)
             assert.ok(Math.abs(await count(f.crop) - red) < red / 3, `${await count(f.crop)} red pixels, not ${red}`);
+
+        /* And one far along, or down, in a scroller of its own. */
+        for (const [size, words] of [['width:1000px', 'margin-left:680px;width:100px'], ['height:900px', 'top:600px;width:100px']])
+        {
+            site['/c'] = `<div style="width:300px;height:300px;overflow:auto">${card(`<p class="up" style="${words}">Words lifted over it</p>`, 'bad1', size)}</div>`;
+            const { faults: [f] } = await sweep(context, [{ name: 'c', url: '/c' }], { ...all, spots: true });
+            assert.ok(f.crop && Math.abs(await count(f.crop) - red) < red / 3, `${size}: ${f.crop && await count(f.crop)} red pixels, not ${red}`);
+        }
 
         assert.deepEqual((await sweep(context, pages, { ...all, spots: true, ignore: [bio] })).faults, []);
         assert.deepEqual((await sweep(context, pages.slice(1), { ...all, spots: true, ignore: [bio] })).faults.map((f) => f.kind), ['ignore']);

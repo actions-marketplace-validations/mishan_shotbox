@@ -20,7 +20,7 @@ export const judge = ({ state, scroll, tell, late }) => ({
     const STEP = 12, MOST = 150;
     /* Fewer than this is a badge on a corner or a gap no finger is as thin as. */
     const LEAST = 3;
-    const HEARD = /^(click|dblclick|(mouse|pointer)(down|up)|touch(start|end))$/i;
+    const HEARD = /^(click|(dbl|double)click|(mouse|pointer)(down|up)|touch(start|end))$/i;
     /* A press does something here too, or what it does can't be seen from here. */
     const PRESSABLE = `${CONTROLS}, area[href], [onclick], [contenteditable]:not([contenteditable=false]), audio[controls], video[controls], `
         + 'iframe, object, embed, ' + ['slider', 'spinbutton', 'combobox', 'textbox', 'searchbox', 'treeitem', 'menuitemcheckbox', 'menuitemradio']
@@ -140,8 +140,8 @@ export const judge = ({ state, scroll, tell, late }) => ({
         for (const s of a.kept.spots)
         {
             const p = place(a, s);
-            /* What was on top has gone since, or the spot has. */
-            if (tell && wrong(s) && !(p && s.got.by.isConnected))
+            /* What was on top has gone since, or takes no press now, or the spot has gone. */
+            if (tell && wrong(s) && !(p && s.got.by.checkVisibility({ visibilityProperty: true }) && css(s.got.by).pointerEvents !== 'none'))
                 s.got = null;
             if (!s.got)
                 s.got = p && ask(a, p);
