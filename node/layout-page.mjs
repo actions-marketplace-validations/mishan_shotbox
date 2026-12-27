@@ -6,10 +6,11 @@
 
 /*
  * layout-page.mjs -- the part of layout() that runs in the page. It's sent
- * as source, so it's one function that uses nothing from out here.
+ * as source, so it's one function that uses nothing from out here. What
+ * else it's given to do, spots()'s part, takes what it needs from it.
  */
 
-export const measure = ({ touch, kinds, ignore, faint: pale }) =>
+export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
 {
     const FAR = 1e7;
     const ALL = { l: -FAR, t: -FAR, r: FAR, b: FAR };
@@ -181,7 +182,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }) =>
     };
 
     const told = new Set();
-    const add = (kind, el, b, detail, { by, unsure, how } = {}) =>
+    const add = (kind, el, b, detail, { by, unsure, how, spot } = {}) =>
     {
         if (!kinds.includes(kind) && KINDLESS !== kind)
             return;
@@ -197,6 +198,8 @@ export const measure = ({ touch, kinds, ignore, faint: pale }) =>
                       detail };
         if (by)
             one.by = selector(by);
+        if (spot)
+            one.spot = { x: Math.round(spot[0]), y: Math.round(spot[1]) };
         one.id = [kind, how, one.selector, one.by].filter(Boolean).join(' ');
         if (unsure)
             one.unsure = true;
@@ -300,13 +303,14 @@ export const measure = ({ touch, kinds, ignore, faint: pale }) =>
             tilted: from.item?.tilted || Boolean(matrix && (Math.abs(matrix.b) > 0.01 || Math.abs(matrix.c) > 0.01))
                 || !['none', '0deg'].includes(s.rotate),
             hidden: s.visibility !== 'visible',
+            anchors: s.position !== 'static' || carries,
             off: from.item?.off || is(el, ':disabled, [aria-disabled=true]')
                 || el.localName === 'label' && el.control?.disabled,
         };
 
         item.order = items.push(item);
         at.set(el, item);
-        const next = { item, flow, abs: s.position !== 'static' || carries ? flow : from.abs,
+        const next = { item, flow, abs: item.anchors ? flow : from.abs,
                        fixed: carries ? flow : from.fixed };
         const texts = [];
         if (!/^(iframe|object|video|canvas|select|textarea)$/.test(el.localName))
@@ -411,10 +415,35 @@ export const measure = ({ touch, kinds, ignore, faint: pale }) =>
     const passing = (el) =>
     {
         const d = closest(el, 'dialog, [role=dialog], [role=alertdialog]');
-        return closest(el, OPENED) || d?.matches(':focus-within') || [...expanded].some((e) => under(el, e));
+        return closest(el, OPENED) || d?.matches(':focus-within') && d || [...expanded].find((e) => under(el, e));
     };
     const label = (el) => el.localName + (el.getAttribute('id') ? `#${el.getAttribute('id')}` : el.classList[0] ? `.${el.classList[0]}` : '');
     const px = (n) => `${Math.round(n)} px`;
+
+    /* All of a bar or a panel, and not the word of it that's on top here. */
+    const wholeOf = (by, el) =>
+    {
+        let bar = null, card = null;
+        for (let a = by; a && !under(el, a); a = up(a))
+        {
+            card ??= paints(a) ? a : null;
+            bar = /fixed|sticky|absolute/.test(css(a).position) ? a : bar;
+        }
+        return bar ?? card ?? by;
+    };
+
+    for (const i of items.filter((p) => live(p) && p.el.localName === 'iframe' && some(p.r)))
+        add(KINDLESS, i.el, i.r, 'an iframe, not looked into: give its frame instead', { unsure: true });
+    if (modal)
+        add(KINDLESS, modal, at.get(modal).r, 'a modal dialog is open, and only it was measured', { unsure: true });
+
+    if (instead)
+    {
+        const more = instead({ CONTROLS, W, H, root, view, items, at, controls, live, css, pseudo, is, up, under,
+                               box, some, wide, high, holds, mid, inside, topAt, stackAt, works, passing, clears, wholeOf,
+                               add: (...a) => add(...a), away: KINDLESS, name, label });
+        return { found, used: [...used], more };
+    }
 
     /* ---- outside ---- */
 
@@ -693,14 +722,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }) =>
     const report = (i, b, by, say) =>
     {
         hidden.add(i.el);
-        /* All of a bar or a panel, and not the word of it that's on top here. */
-        let bar = null, card = null;
-        for (let a = by; a && !under(i.el, a); a = up(a))
-        {
-            card ??= paints(a) ? a : null;
-            bar = /fixed|sticky|absolute/.test(css(a).position) ? a : bar;
-        }
-        by = bar ?? card ?? by;
+        by = wholeOf(by, i.el);
         add('covered', i.el, b, say(by), { by });
     };
 
@@ -984,8 +1006,6 @@ export const measure = ({ touch, kinds, ignore, faint: pale }) =>
 
     /* ---- what wasn't looked at ---- */
 
-    for (const i of items.filter((p) => live(p) && p.el.localName === 'iframe' && some(p.r)))
-        add(KINDLESS, i.el, i.r, 'an iframe, not looked into: give layout() its frame', { unsure: true });
     const waits = items.filter((i) => live(i) && i.el.localName === 'img' && !i.el.complete);
     if (waits.length && kinds.includes('broken'))
         add(KINDLESS, waits[0].el, waits[0].r, `pictures that haven't loaded yet: ${waits.length}`, { unsure: true });
@@ -995,8 +1015,6 @@ export const measure = ({ touch, kinds, ignore, faint: pale }) =>
             `animations that haven't ended: ${moving}, and what they move was measured on its way`, { unsure: true });
     if (away && kinds.includes('covered'))
         add(KINDLESS, root, view, `${away} controls and lines of text are out of view, where nothing says what covers them`, { unsure: true });
-    if (modal)
-        add(KINDLESS, modal, at.get(modal).r, 'a modal dialog is open, and only it was measured', { unsure: true });
 
     return { found, used: [...used] };
 };

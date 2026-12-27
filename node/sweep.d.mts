@@ -7,6 +7,7 @@
 import type { BrowserContext, Page } from 'playwright';
 
 import type { Finding, Ignore, LayoutOptions } from './layout.mjs';
+import type { SpotFinding, SpotIgnore } from './spots.mjs';
 
 export interface SweepView
 {
@@ -25,13 +26,18 @@ export interface SweepPage
     url: string;
     /** After it loads: open a menu, wait for a row. */
     open? (page: Page, view: SweepView): Promise<unknown>;
-    ignore?: readonly Ignore[];
+    /** Of spots()'s kinds too, with `spots`. */
+    ignore?: readonly (Ignore | SpotIgnore)[];
     /** Who sees it, if not sweep()'s own context: another account, or a guest. */
     context?: BrowserContext;
 }
 
-export interface SweepOptions extends LayoutOptions
+export interface SweepOptions extends Omit<LayoutOptions, 'ignore'>
 {
+    /** Of spots()'s kinds too, with `spots`. */
+    ignore?: readonly (Ignore | SpotIgnore)[];
+    /** spots() on each page too: false. */
+    spots?: boolean;
     /** [390, 1280] */
     widths?: readonly number[];
     /** 900 */
@@ -54,7 +60,8 @@ export interface Fault extends Omit<Finding, 'kind'>
 {
     /** `differs` is a group that isn't the same from page to page; `page`,
         one that couldn't be looked at. */
-    kind: Finding['kind'] | 'differs' | 'page';
+    kind: Finding['kind'] | SpotFinding['kind'] | 'differs' | 'page';
+    spot?: SpotFinding['spot'];
     pages: string[];
     /** The widths, and the themes and text sizes if not in all. */
     where: string;

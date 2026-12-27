@@ -1,0 +1,252 @@
+/*
+ * Copyright (C) 2026 Misha Nasledov <misha@nasledov.com>
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+/*
+ * spots-page.mjs -- the part of spots() that runs in the page, given what
+ * measure() in layout-page.mjs knows of it. It's sent as source, so it's one
+ * function that uses nothing from out here. `state' is kept from one call to
+ * the next: a call judges the spots that are in view now, and scrolls to one
+ * that still waits; with `tell' it says what was found.
+ */
+
+export const judge = ({ state, scroll, tell }) => ({
+    CONTROLS, W, H, root, view, items, at, controls, live, css, pseudo, is, up, under,
+    box, some, wide, high, holds, mid, inside, topAt, stackAt, works, passing, clears, wholeOf, add, away, name, label,
+}) =>
+{
+    const STEP = 12, MOST = 150;
+    /* Fewer than this is a badge on a corner or a gap no finger is as thin as. */
+    const LEAST = 3;
+    /* A page that grows as it's scrolled has no end. */
+    const SCROLLS = 200;
+    const HEARD = /^(click|dblclick|(mouse|pointer)(down|up)|touch(start|end))$/i;
+    /* A press does something here too, or what it does can't be seen from here. */
+    const PRESSABLE = `${CONTROLS}, area[href], [onclick], [contenteditable]:not([contenteditable=false]), audio[controls], video[controls], `
+        + 'iframe, object, embed, ' + ['slider', 'spinbutton', 'combobox', 'textbox', 'searchbox', 'treeitem', 'menuitemcheckbox', 'menuitemradio']
+            .map((r) => `[role=${r}]`).join();
+
+    const pressable = (el) =>
+    {
+        for (; el; el = up(el))
+            if (is(el, PRESSABLE))
+                return el;
+            else if (el.localName === 'label' && el.control)
+                return el.control;
+        return null;
+    };
+
+    /* ---- where a press is expected to do something ---- */
+
+    /* What a rule changes as the pointer is on it. */
+    const hovered = () =>
+    {
+        const all = [];
+        const subject = /(?<!\\):hover(?![^(]*\))[^\s>+~]*$/;
+        const read = (rules, outer) =>
+        {
+            for (const r of rules)
+            {
+                if (r.media && !matchMedia(r.media.mediaText).matches)
+                    continue;
+                const own = r.selectorText?.replaceAll('&', `:is(${outer})`) ?? outer;
+                if (r.style?.length)
+                    all.push(...own.split(/,(?![^(]*\))/).map((s) => s.trim()).filter((s) => subject.test(s))
+                        .map((s) => s.replace(/(?<!\\):hover/g, '')).map((s) => /(^|[\s>+~])$/.test(s) ? `${s}*` : s));
+                const inner = r.styleSheet ?? r;
+                /* Another site's can't be read. */
+                try { read(inner.cssRules ?? [], own); } catch { /* Then it isn't known. */ }
+            }
+        };
+        for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets])
+            try { read(sheet.cssRules, ':root'); } catch { /* Nor here. */ }
+        return [...new Set(all)].filter((s) => { try { return document.querySelector(s); } catch { return false; } }).join();
+    };
+    const hover = state.hover ??= hovered();
+
+    /* Each is `el' and how it's one: `own', its box; `card', all that a link's
+       ::before or ::after is stretched over; `block', no control but looks as one. */
+    const areas = [];
+    for (const c of controls.filter((i) => !i.roams))
+    {
+        areas.push({ i: c, how: 'own', rects: c.rects });
+        if (c.anchors || !['::before', '::after'].some((p) => pseudo(c.el, p)?.position === 'absolute'))
+            continue;
+        let on = c.parent;
+        while (on && !on.anchors)
+            on = on.parent;
+        if (on && on.el !== document.body && on.el !== root)
+            areas.push({ i: c, how: 'card', on, rects: [on.r] });
+    }
+    for (const i of items)
+    {
+        if (!i.boxed || !live(i) || i.hidden || i.off || i.roams || !some(i.r) || i.s.pointerEvents === 'none' || i.el === root || i.el === document.body)
+            continue;
+        const points = i.s.cursor === 'pointer' && css(i.parent.el).cursor !== 'pointer';
+        if ((points || hover && is(i.el, hover)) && !pressable(i.el))
+            areas.push({ i, how: 'block', points, rects: [i.r] });
+    }
+    for (const a of areas)
+    {
+        const had = state.areas.get(a.i.el) ?? state.areas.set(a.i.el, {}).get(a.i.el);
+        a.kept = had[a.how] ??= { looks: 0, spots: a.rects.flatMap((r, n) =>
+        {
+            const [across, down] = [wide(r), high(r)].map((s) => Math.min(MOST, Math.max(3, Math.round(s / STEP))));
+            return Array.from({ length: across * down }, (_, k) => ({ n, x: (k % across + 0.5) / across, y: (Math.floor(k / across) + 0.5) / down }));
+        }) };
+    }
+    const place = ({ rects }, s) => { const r = rects[s.n]; return r && [r.l + wide(r) * s.x, r.t + high(r) * s.y]; };
+
+    /* ---- one spot ---- */
+
+    /* What a press there does, by `what', and the element that gets it; null
+       while it's out of view, or under something it scrolls out from. */
+    const ask = ({ i, how, on }, [x, y]) =>
+    {
+        const { el } = i, none = { what: 'none' }, clip = how === 'card' ? on.flow : i.clip;
+        if (!inside(clip.hard, x, y))
+            return none;
+        if (!inside(view, x, y) || !inside(clip.shown, x, y))
+            return null;
+        const hit = topAt(x, y);
+        if (!hit)
+            return none;
+        const to = pressable(hit);
+        if (how === 'block' ? to || under(hit, el) : works(hit, el))
+            return { what: how !== 'block' || to ? 'works' : 'dead', by: hit };
+        /* A round corner, the gap between two lines of a link: it isn't there. */
+        const opened = passing(hit);
+        if (!stackAt(x, y).some((e) => under(e, el)) || opened && !under(el, opened) || at.get(hit)?.roams)
+            return none;
+        /* With a size, or it would fit in no room at all at the window's edge. */
+        if (clears(i, { l: x - 2, r: x + 2, t: y - 2, b: y + 2 }, hit, box(hit.getBoundingClientRect())))
+            return null;
+        /* A see-through field laid over a drawn one takes the press for it. */
+        if (to && (under(to, el) || under(el, to) || css(to).opacity === '0' && is(to, 'input')
+                   /* A Buy on a card, a clear button in a field. */
+                   || (how === 'card' ? under(to, on.el) : i.rects.some((r) => holds(r, box(to.getBoundingClientRect()))))))
+            return { what: 'works' };
+        /* One that nobody can see, as in a menu that has only faded out, is no control to them. */
+        if (!to || !at.has(to))
+            return { what: how === 'own' ? 'covered' : 'dead', by: hit };
+        return { what: [...to.getClientRects()].some((r) => inside(box(r), x, y)) ? 'shared' : 'stray', by: hit, to };
+    };
+
+    if (!tell)
+    {
+        for (const a of areas)
+            for (const s of a.kept.spots)
+                if (!s.got)
+                {
+                    const p = place(a, s);
+                    s.got = p && ask(a, p);
+                }
+        if (!scroll || state.scrolls >= SCROLLS)
+            return false;
+
+        /* From end to end of it takes so many looks, and one it never comes
+           clear at would take them all. */
+        const waits = areas.find(({ i: { clip }, rects, kept }) => (clip.scrolls.length || !clip.pinned)
+            && kept.looks < 2 + rects.reduce((n, r) => n + high(r) / H + wide(r) / W, 0) && kept.spots.some((s) => !s.got));
+        if (!waits)
+            return false;
+        waits.kept.looks++;
+        state.scrolls++;
+        const s = waits.kept.spots.find((t) => !t.got), { i, how, on } = waits;
+        const now = () => place({ rects: how === 'own' ? [...i.el.getClientRects()].map(box).filter((b) => some(b)) : [box((on ?? i).el.getBoundingClientRect())] }, s);
+        const page = document.scrollingElement ?? root;
+        for (const e of [...i.clip.scrolls.toReversed(), ...i.clip.pinned ? [] : [page]])
+        {
+            if (!state.was.has(e))
+                state.was.set(e, [e.scrollLeft, e.scrollTop]);
+            const [x, y] = now() ?? [0, 0], see = e === page ? view : box(e.getBoundingClientRect());
+            e.scrollBy({ left: x > see.l && x < see.r ? 0 : x - mid(see)[0], top: y - mid(see)[1], behavior: 'instant' });
+        }
+        return true;
+    }
+
+    /* ---- what was found ---- */
+
+    /* What says a press on `el' is heard: true if in `on', false if nothing
+       does, null if it can't be known. React hears on its root and keeps
+       what to do by the element. */
+    const reacts = (e) => Object.keys(e).find((k) => k.startsWith('__reactProps$'));
+    const heard = window[Symbol.for('shotbox: heard')] ?? null;
+    const hears = (el, on) =>
+    {
+        const react = [el, on].some(reacts);
+        for (let e = el, inner = true; e; e = up(e))
+        {
+            const props = e[reacts(e)] ?? {};
+            if (typeof e.onclick === 'function' || Object.keys(props).some((k) => HEARD.test(k.replace(/^on|Capture$/g, '')) && props[k])
+                || heard?.has(e) && !Object.keys(e).some((k) => k.startsWith('__reactContainer$')))
+            {
+                if (inner)
+                    return true;
+                if (!react)
+                    return null;
+            }
+            inner &&= e !== on;
+        }
+        return react || heard && !heard.has(document) && !heard.has(window) ? false : null;
+    };
+    /* All that lies over it by its position, or by itself. */
+    const layer = (by, el) =>
+    {
+        let top = null;
+        for (let a = by; a && !under(el, a); a = up(a))
+            top = at.get(a)?.anchors ? a : top;
+        return top ?? wholeOf(by, el);
+    };
+
+    /* Said of the link already, unless its ::after only draws something. */
+    const cards = areas.filter((a) => a.how === 'card' && a.kept.spots.filter((s) => s.got?.what === 'works').length > a.kept.spots.length / 2);
+    let left = 0;
+    for (const a of areas)
+    {
+        const { i, how, on, points, kept: { spots } } = a, { el } = i;
+        if (how === 'block' && cards.some((c) => under(c.on.el, el) || under(el, c.on.el)))
+            continue;
+        const all = spots.filter((s) => s.got && s.got.what !== 'none'), sets = new Map();
+        left += spots.some((s) => !s.got);
+        for (const s of all.filter((t) => t.got.what !== 'works'))
+        {
+            const { what, by, to } = s.got;
+            const heeds = what === 'dead' && hears(by, how === 'card' ? on.el : el);
+            if (heeds === true || !by.isConnected)
+                continue;
+            /* The link says already that a press here is meant for it. */
+            const sure = how === 'card' || heeds === false;
+            const over = to ?? (what === 'covered' ? wholeOf(by, el) : how === 'block' && under(by, el) ? null : layer(by, el));
+            const key = [what, sure, over && items.indexOf(at.get(over))].join();
+            sets.set(key, [...sets.get(key) ?? [], { s, what, over, sure }]);
+        }
+        for (const set of sets.values())
+        {
+            const [{ what, over, sure }] = set, half = set.length > all.length / 2;
+            /* Two that share an edge are layout()'s overlap; a row that only
+               lights up under the pointer may be nothing to press. */
+            if (set.length < LEAST || what === 'shared' && !half || how === 'block' && !points && half)
+                continue;
+            const places = set.map(({ s }) => place(a, s)), [xs, ys] = [0, 1].map((n) => places.map((p) => p[n]));
+            const [x, y] = [xs, ys].map((v) => v.reduce((n, m) => n + m, 0) / v.length);
+            const spot = places.reduce((p, q) => Math.hypot(q[0] - x, q[1] - y) < Math.hypot(p[0] - x, p[1] - y) ? q : p);
+            const near = { l: Math.min(...xs) - STEP / 2, r: Math.max(...xs) + STEP / 2, t: Math.min(...ys) - STEP / 2, b: Math.max(...ys) + STEP / 2 };
+            const part = set.length === all.length ? 'all' : `${Math.max(1, Math.round(100 * set.length / all.length))}%`;
+            const from = how === 'card' ? on.r : i.r;
+            const where = `such as ${Math.round(spot[0] - from.l)} px across and ${Math.round(spot[1] - from.t)} px down`;
+            const words = {
+                dead: how === 'card' ? `its link is stretched over ${label(on.el)}, but a press on ${part} of that does nothing: ${label(over ?? el)} is on top, ${where}`
+                    : `looks pressable (${points ? 'a pointer cursor' : 'it changes under the pointer'}), but a press on ${part} of it does nothing${over ? `: ${label(over)} is on top` : ''}, ${where}`,
+                covered: `${part} of it is under ${label(over ?? el)}, which takes the press, ${where}`,
+            }[what] ?? `a press on ${part} of it works "${name(over)}" instead, ${where}`;
+            add(what === 'shared' ? 'covered' : what, el, near, sure ? words : `${words}, unless a script that can't be seen from here hears it`,
+                { by: over, spot, unsure: !sure });
+        }
+    }
+    if (left)
+        add(away, root, view, `${left} controls or blocks were never wholly in view and clear of what's over them, or are out of view`, { unsure: true });
+    return false;
+};

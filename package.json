@@ -21,6 +21,7 @@
     "./mutate": "./node/mutate.mjs",
     "./sealed": "./node/sealed.mjs",
     "./shoot": "./node/shoot.mjs",
+    "./spots": "./node/spots.mjs",
     "./sweep": "./node/sweep.mjs",
     "./taps": "./node/taps.mjs"
   },

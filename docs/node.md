@@ -5,7 +5,7 @@ pieces several projects had copied between them:
 
 ```js
 import { serve, checks, pageErrors, layout, launch, until, gif, sealed,
-         dress, film, frames, steady, accessible, mutated, sweep,
+         dress, film, frames, steady, accessible, mutated, sweep, spots,
          shoot, beforeAfter, taps, checkFlow } from 'shotbox';
 ```
 
@@ -20,6 +20,8 @@ import { serve, checks, pageErrors, layout, launch, until, gif, sealed,
 - `layout(page, { touch, kinds, ignore })`: what's cut off, covered, off
   the side, overlapping, too small, broken, squeezed, spilled or faint in the
   page as it stands: [Layout](#layout).
+- `spots(page, { ignore, scroll })`: what looks pressable but does nothing,
+  and what a press works instead: [Spots](#spots).
 - `sweep(context, pages, options)`: that for every page at every width, theme
   and text size, against the last release's list: [Sweep](#sweep).
 - `shoot(context, pages, options)` and `beforeAfter(browser, before, after,
@@ -95,7 +97,7 @@ await gif(await reel.end(), 'demo.gif', { from: reel.from });
 ```
 
 It has TypeScript declarations, written by hand beside each module and
-checked by `npm run types`. `dress`, `film`, `layout`, `pageErrors` and `taps` take
+checked by `npm run types`. `dress`, `film`, `layout`, `pageErrors`, `spots` and `taps` take
 Playwright's `Page`, so they want Playwright's own types installed.
 
 ## Layout
@@ -163,6 +165,48 @@ background for white, even in a dark `color-scheme`, and doesn't reckon
 with a `filter`; `shotbox a11y contrast` measures the pixels. For names,
 roles, labels, `alt` and ARIA, use axe-core itself.
 
+## Spots
+
+```js
+const { findings, notes } = await spots(page, {
+    ignore: [{ selector: '.bio', kind: 'dead', reason: 'its words are there to select' }],
+});
+```
+
+A press on part of a card can do nothing while the rest of the card opens a
+page: something lies over the card's link. `spots` goes over every control,
+and every block that looks as one, 12 px at a time, and asks the browser what
+is on top there. It presses nothing, so it's safe on any page.
+
+| Kind | What it finds | Its words |
+|---|---|---|
+| `dead` | a spot that does nothing on a card its link's `::before` or `::after` is stretched over, in a block with a pointer cursor of its own, or in one that changes under the pointer and is mostly a link | "Rex": its link is stretched over div.card, but a press on 23% of that does nothing: p.note is on top, such as 120 px across and 44 px down |
+| `covered` | a control wholly or partly under something that takes the press | "Send": 53% of it is under div.lid, which takes the press, such as 147 px across and 30 px down |
+| `stray` | a spot of a control, or of such a card, that works a control somewhere else | "Buy": a press on all of it works "Rex" instead, such as 30 px across and 16 px down |
+
+A finding has `layout`'s form, and `spot`, `{ x, y }` in the viewport as `box`
+is. An `ignore` is matched against the control or what lies over it.
+
+It lets be: round corners, a link over two lines, what's turned off, a button
+or anything else that answers a press on a card, `pointer-events: none`, a
+clear input over its drawing, what's under an open menu or behind a modal
+dialog, a row that only lights up under the pointer, and fewer than three
+spots, such as a badge on a corner. Two controls that share an edge are
+`layout`'s `overlap`.
+
+It scrolls, and puts everything back: a spot under a sticky bar is asked about
+once it's clear of it. `scroll: false` asks only about what's in view, as for a
+menu that scrolling would close. A note says how many controls it couldn't ask
+about, and names an iframe, which it doesn't look into (give `spots` the frame).
+
+A block with a pointer cursor and no link may hear a press by a script. React
+says so by the element, and Chromium by its inspector, which isn't asked in a
+frame. Where neither can tell, in Firefox and WebKit or where something further
+up hears every press, it's a note and not a finding. Words over a card's link
+are always a finding there, so accept those that hear a press themselves.
+
+200 controls on 100 cards take about 2 s.
+
 ## Sweep
 
 ```js
@@ -211,7 +255,10 @@ page is counted as gone. Without the file, and
 without `save`, it throws.
 
 `out` gets `report.txt`, `report.json` and `crops`, a picture of each fault
-no bigger than 480 by 320. `notes` are `layout`'s, and never fail anything.
+no bigger than 480 by 320. `spots: true` looks for [those](#spots) too, with a
+ring on the spot in the picture; an `ignore` can then be of their kinds. `kinds`
+doesn't limit them, and after `open` they're asked without scrolling. `notes`
+are theirs and `layout`'s, and never fail anything.
 
 ## Before and after
 

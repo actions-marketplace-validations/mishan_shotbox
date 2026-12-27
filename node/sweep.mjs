@@ -23,6 +23,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { KINDS, checkIgnores, layout } from './layout.mjs';
+import { SPOTS, spots } from './spots.mjs';
 import { checkPages, each, load, settle, tabs, views as viewsOf, why } from './visit.mjs';
 
 const CROP = { margin: 12, width: 480, height: 320 };
@@ -143,27 +144,55 @@ const where = (views, all) =>
     return [`${each(views, (v) => v.width).join(', ')} px`, some('theme'), some('textSize', '% text')].filter(Boolean).join(', ');
 };
 
+/* A ring round a spot, over whatever is on top. */
+const ring = ([x, y]) =>
+{
+    const e = document.createElement('div');
+    e.popover = 'manual';
+    e.style.cssText = `all: initial; position: fixed; inset: auto; left: ${x - 9}px; top: ${y - 9}px; width: 12px; height: 12px;
+        border: 3px solid #e00; border-radius: 50%; outline: 2px solid #fff; background: none; pointer-events: none`;
+    document.documentElement.append(e);
+    e.showPopover();
+    return e;
+};
+
 /* A small picture of a fault, scrolled to if it's out of view, and back. */
-const crop = async (page, { selector, box }, file) =>
+const crop = async (page, { selector, box, spot }, file) =>
 {
     const [w, h] = await page.evaluate(() => [innerWidth, innerHeight]);
-    let moved = null;
-
-    if (box.y < 0 || box.y + Math.min(box.height, CROP.height) > h || box.x < 0 || box.x >= w)
+    let moved = null, mark = null, at = box, on = spot;
+    if (spot)
     {
-        moved = await page.locator(selector).evaluateHandle((e) =>
+        const x = Math.max(box.x, spot.x + CROP.margin - CROP.width / 2), y = Math.max(box.y, spot.y + CROP.margin - CROP.height / 2);
+        at = { x, y, width: box.x + box.width - x, height: box.y + box.height - y };
+    }
+
+    if (at.y < 0 || at.y + Math.min(at.height, CROP.height) > h || at.x < 0 || at.x >= w)
+    {
+        moved = await page.locator(selector).evaluateHandle((e, spot) =>
         {
-            const was = [];
+            const was = [], from = e.getBoundingClientRect(), by = () => { const r = e.getBoundingClientRect(); return [r.x - from.x, r.y - from.y]; };
             for (let a = e; a; a = a.assignedSlot ?? a.parentElement ?? a.getRootNode().host)
                 was.push([a, a.scrollLeft, a.scrollTop]);
             e.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-            return was;
-        });
+            /* It can be far from its link's own words. */
+            if (spot)
+                scrollBy({ top: spot.y + by()[1] - innerHeight / 2, behavior: 'instant' });
+            return { was, by: by() };
+        }, spot);
     }
 
     try
     {
-        const at = moved ? await page.locator(selector).boundingBox() : box;
+        if (moved && spot)
+        {
+            const [dx, dy] = await moved.evaluate((m) => m.by);
+            at = { ...at, x: at.x + dx, y: at.y + dy };
+            on = { x: spot.x + dx, y: spot.y + dy };
+        }
+        else if (moved)
+            at = await page.locator(selector).boundingBox();
+        mark = spot && await page.evaluateHandle(ring, [on.x, on.y]);
         const left = Math.max(0, at.x - CROP.margin), top = Math.max(0, at.y - CROP.margin);
         await page.screenshot({ path: file, clip: { x: left, y: top,
             width: Math.min(CROP.width, at.x + at.width + CROP.margin - left, w - left),
@@ -171,18 +200,19 @@ const crop = async (page, { selector, box }, file) =>
     }
     finally
     {
-        await moved?.evaluate((was) => was.forEach(([e, left, top]) => e.scrollTo({ left, top, behavior: 'instant' })));
+        await mark?.evaluate((e) => e.remove());
+        await moved?.evaluate(({ was }) => was.forEach(([e, left, top]) => e.scrollTo({ left, top, behavior: 'instant' })));
     }
     return file;
 };
 
 export async function sweep (context, pages, {
     widths = [390, 1280], height = 900, themes = ['light'], textSizes = [100], groups = {},
-    touch, kinds, ignore = [], out = null, known = null, save = false,
+    touch, kinds, ignore = [], out = null, known = null, save = false, spots: pressed = false,
 } = {})
 {
     checkPages('sweep', context, pages, textSizes, { widths, themes, kinds });
-    pages.forEach((p) => checkIgnores([...ignore, ...p.ignore ?? []]));
+    pages.forEach((p) => checkIgnores([...ignore, ...p.ignore ?? []], pressed ? [...KINDS, ...SPOTS] : KINDS));
     /* A list that isn't there is a mistake, and not an empty one. */
     const before = new Set(known && !save ? JSON.parse(await fs.readFile(known, 'utf8')) : []);
     const start = Date.now(), views = [], faults = new Map(), unsure = new Map(), crops = new Map(), idle = new Map();
@@ -204,26 +234,15 @@ export async function sweep (context, pages, {
     const look = async (page, view, { ignore: own = [], open }) =>
     {
         const mine = [...ignore, ...own];
-
-        for (const end of [false, true])
+        const hear = async (kinds, run) =>
         {
-            /* The end too, where a fixed bar covers most; scrolling would
-               close what was opened. */
-            if (end && (open || !await page.evaluate(() => { const y = scrollY; scrollTo({ top: 1e7, behavior: 'instant' }); return scrollY !== y; })))
-                break;
-            if (end)
-                await settle(page);
-
-            /* Colors are the same from anywhere on the page. */
-            const now = end ? (kinds ?? KINDS).filter((k) => k !== 'contrast') : kinds;
-            const { findings, notes } = await layout(page, { touch, ignore: mine, kinds: now });
+            const asked = mine.map((g, n) => ({ g, own: n >= ignore.length })).filter(({ g }) => kinds.includes(g.kind));
+            const { findings, notes } = await run(asked.map(({ g }) => g));
             const unused = new Set(findings.filter((f) => f.kind === 'ignore').map((f) => f.id));
-            for (const [n, g] of mine.entries())
+            for (const { g, own } of asked)
             {
-                if (now && !now.includes(g.kind))
-                    continue;
                 /* A page's own is unused if that page has no use for it. */
-                const id = `ignore ${g.kind} ${g.selector}`, own = n >= ignore.length, key = own ? `${view.page}: ${id}` : id;
+                const id = `ignore ${g.kind} ${g.selector}`, key = own ? `${view.page}: ${id}` : id;
                 idle.set(key, unused.has(id) && idle.get(key) !== null ? { view, own, finding: findings.find((f) => f.id === id) } : null);
             }
             for (const f of findings.filter((g) => g.kind !== 'ignore'))
@@ -236,6 +255,23 @@ export async function sweep (context, pages, {
             for (const n of notes)
                 if (!/out of view/.test(n.detail))
                     note(unsure, view, n);
+        };
+
+        /* First, as its picture has the spot marked. */
+        if (pressed)
+            await hear(SPOTS, (accepted) => spots(page, { ignore: accepted, scroll: !open }));
+        for (const end of [false, true])
+        {
+            /* The end too, where a fixed bar covers most; scrolling would
+               close what was opened. */
+            if (end && (open || !await page.evaluate(() => { const y = scrollY; scrollTo({ top: 1e7, behavior: 'instant' }); return scrollY !== y; })))
+                break;
+            if (end)
+                await settle(page);
+
+            /* Colors are the same from anywhere on the page. */
+            const now = end ? (kinds ?? KINDS).filter((k) => k !== 'contrast') : kinds;
+            await hear(now ?? KINDS, (accepted) => layout(page, { touch, ignore: accepted, kinds: now }));
         }
     };
     const visit = async (view, p) =>

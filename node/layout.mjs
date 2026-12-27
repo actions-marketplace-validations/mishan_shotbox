@@ -47,16 +47,35 @@ const faint = async (page, axe) =>
                 ? [{ target, unsure, detail: `${data.contrastRatio}:1, ${data.fgColor} on ${data.bgColor} (at least ${parseFloat(data.expectedContrastRatio)})` }] : []));
 };
 
-export const checkIgnores = (ignore) =>
+export const checkIgnores = (ignore, kinds = KINDS) =>
 {
     for (const i of ignore)
     {
-        if (!i.selector || !KINDS.includes(i.kind))
+        if (!i.selector || !kinds.includes(i.kind))
             throw new TypeError('layout: an ignore needs a selector and a kind: '
                                 + JSON.stringify(i));
         if (!i.reason?.trim())
             throw new TypeError(`layout: ignoring ${i.kind} at ${i.selector} needs a reason`);
     }
+};
+
+/* What measure() found, as it's told, and which of `ignore' ignored nothing. */
+export const sorted = ({ found, used }, ignore, kinds) =>
+{
+    const findings = found.filter((f) => !f.unsure);
+    const notes = found.filter((f) => f.unsure);
+
+    /* One left behind after its fault is fixed would hide the next. */
+    ignore.forEach(({ selector, kind, reason }, n) =>
+    {
+        if (kinds.includes(kind) && !used.includes(n))
+            findings.push({ id: `ignore ${kind} ${selector}`, kind: 'ignore', selector,
+                            name: '', box: null,
+                            detail: `ignores no ${kind} finding (${reason})` });
+    });
+    for (const n of notes)
+        delete n.unsure;
+    return { findings, notes };
 };
 
 export async function layout (page, { touch = 24, kinds, ignore = [] } = {})
@@ -73,23 +92,10 @@ export async function layout (page, { touch = 24, kinds, ignore = [] } = {})
             throw new TypeError(`layout: no kind ${k}: ${KINDS.join(', ')}`);
     checkIgnores(ignore);
 
-    const { found, used } = await page.evaluate(measure,
-        { touch, kinds, ignore, faint: kinds.includes('contrast') ? await faint(page, axe) : [] });
-    const findings = found.filter((f) => !f.unsure);
-    const notes = found.filter((f) => f.unsure);
-
-    /* One left behind after its fault is fixed would hide the next. */
-    ignore.forEach(({ selector, kind, reason }, n) =>
-    {
-        if (kinds.includes(kind) && !used.includes(n))
-            findings.push({ id: `ignore ${kind} ${selector}`, kind: 'ignore', selector,
-                            name: '', box: null,
-                            detail: `ignores no ${kind} finding (${reason})` });
-    });
+    const { findings, notes } = sorted(await page.evaluate(measure,
+        { touch, kinds, ignore, faint: kinds.includes('contrast') ? await faint(page, axe) : [] }), ignore, kinds);
     if (bare)
         notes.push({ id: 'unseen contrast', kind: 'unseen', selector: 'html', name: '', box: null,
                      detail: 'contrast: axe-core isn\'t installed' });
-    for (const n of notes)
-        delete n.unsure;
     return { findings, notes };
 }
