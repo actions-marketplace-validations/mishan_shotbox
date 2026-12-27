@@ -20,6 +20,8 @@ export interface SpotsOptions
     ignore?: readonly SpotIgnore[];
     /** Whether it may scroll, and back, to what's out of view: true. */
     scroll?: boolean;
+    /** In milliseconds, after which it stops, and a note says so: 20000. */
+    limit?: number;
 }
 
 export interface SpotFinding extends Omit<Finding, 'kind'>

@@ -12,7 +12,7 @@
  * that still waits; with `tell' it says what was found.
  */
 
-export const judge = ({ state, scroll, tell }) => ({
+export const judge = ({ state, scroll, tell, late }) => ({
     CONTROLS, W, H, root, view, items, at, controls, live, css, pseudo, is, up, under,
     box, some, wide, high, holds, mid, inside, topAt, stackAt, works, passing, clears, wholeOf, add, away, name, label,
 }) =>
@@ -20,8 +20,6 @@ export const judge = ({ state, scroll, tell }) => ({
     const STEP = 12, MOST = 150;
     /* Fewer than this is a badge on a corner or a gap no finger is as thin as. */
     const LEAST = 3;
-    /* A page that grows as it's scrolled has no end. */
-    const SCROLLS = 200;
     const HEARD = /^(click|dblclick|(mouse|pointer)(down|up)|touch(start|end))$/i;
     /* A press does something here too, or what it does can't be seen from here. */
     const PRESSABLE = `${CONTROLS}, area[href], [onclick], [contenteditable]:not([contenteditable=false]), audio[controls], video[controls], `
@@ -60,7 +58,7 @@ export const judge = ({ state, scroll, tell }) => ({
                 try { read(inner.cssRules ?? [], own); } catch { /* Then it isn't known. */ }
             }
         };
-        for (const sheet of [...document.styleSheets, ...document.adoptedStyleSheets])
+        for (const sheet of document.styleSheets)
             try { read(sheet.cssRules, ':root'); } catch { /* Nor here. */ }
         return [...new Set(all)].filter((s) => { try { return document.querySelector(s); } catch { return false; } }).join();
     };
@@ -91,12 +89,13 @@ export const judge = ({ state, scroll, tell }) => ({
     for (const a of areas)
     {
         const had = state.areas.get(a.i.el) ?? state.areas.set(a.i.el, {}).get(a.i.el);
-        a.kept = had[a.how] ??= { looks: 0, spots: a.rects.flatMap((r, n) =>
+        a.kept = had[a.how] ??= { looks: 0, first: !state.begun, spots: a.rects.flatMap((r, n) =>
         {
             const [across, down] = [wide(r), high(r)].map((s) => Math.min(MOST, Math.max(3, Math.round(s / STEP))));
             return Array.from({ length: across * down }, (_, k) => ({ n, x: (k % across + 0.5) / across, y: (Math.floor(k / across) + 0.5) / down }));
         }) };
     }
+    state.begun = true;
     const place = ({ rects }, s) => { const r = rects[s.n]; return r && [r.l + wide(r) * s.x, r.t + high(r) * s.y]; };
 
     /* ---- one spot ---- */
@@ -134,63 +133,68 @@ export const judge = ({ state, scroll, tell }) => ({
         return { what: [...to.getClientRects()].some((r) => inside(box(r), x, y)) ? 'shared' : 'stray', by: hit, to };
     };
 
+    for (const a of areas)
+        for (const s of a.kept.spots)
+            if (!s.got)
+            {
+                const p = place(a, s);
+                s.got = p && ask(a, p);
+            }
+
     if (!tell)
     {
-        for (const a of areas)
-            for (const s of a.kept.spots)
-                if (!s.got)
-                {
-                    const p = place(a, s);
-                    s.got = p && ask(a, p);
-                }
-        if (!scroll || state.scrolls >= SCROLLS)
-            return false;
-
-        /* From end to end of it takes so many looks, and one it never comes
-           clear at would take them all. */
-        const waits = areas.find(({ i: { clip }, rects, kept }) => (clip.scrolls.length || !clip.pinned)
-            && kept.looks < 2 + rects.reduce((n, r) => n + high(r) / H + wide(r) / W, 0) && kept.spots.some((s) => !s.got));
-        if (!waits)
-            return false;
-        waits.kept.looks++;
-        state.scrolls++;
-        const s = waits.kept.spots.find((t) => !t.got), { i, how, on } = waits;
-        const now = () => place({ rects: how === 'own' ? [...i.el.getClientRects()].map(box).filter((b) => some(b)) : [box((on ?? i).el.getBoundingClientRect())] }, s);
         const page = document.scrollingElement ?? root;
-        for (const e of [...i.clip.scrolls.toReversed(), ...i.clip.pinned ? [] : [page]])
+        /* What comes as it scrolls, such as a list's next rows, has no end.
+           From end to end of the rest takes so many looks, and one it never
+           comes clear at would take them all. */
+        for (let a; scroll && (a = areas.find(({ i: { clip }, rects, kept }) => kept.first && (clip.scrolls.length || !clip.pinned)
+            && kept.looks < 3 + rects.reduce((n, r) => n + high(r) / H + wide(r) / W, 0) && kept.spots.some((s) => !s.got)));)
         {
-            if (!state.was.has(e))
-                state.was.set(e, [e.scrollLeft, e.scrollTop]);
-            const [x, y] = now() ?? [0, 0], see = e === page ? view : box(e.getBoundingClientRect());
-            e.scrollBy({ left: x > see.l && x < see.r ? 0 : x - mid(see)[0], top: y - mid(see)[1], behavior: 'instant' });
+            const { i, how, on, kept } = a, s = kept.spots.find((t) => !t.got);
+            const now = () => place({ rects: how === 'own' ? [...i.el.getClientRects()].map(box).filter((b) => some(b)) : [box((on ?? i).el.getBoundingClientRect())] }, s) ?? [-1, -1];
+            /* Not always to the middle, where a panel may be. */
+            const part = [0.5, 0.2, 0.8][kept.looks++ % 3];
+            for (const e of [...i.clip.scrolls.toReversed(), ...i.clip.pinned ? [] : [page]])
+            {
+                if (!state.was.has(e))
+                    state.was.set(e, [e.scrollLeft, e.scrollTop, e.scrollHeight]);
+                const [x, y] = now(), see = e === page ? view : box(e.getBoundingClientRect());
+                /* Pushed on by what was added on the way: to follow it would add more. */
+                if (e.scrollTop + y - see.t > state.was.get(e)[2])
+                {
+                    state.grew = true;
+                    break;
+                }
+                e.scrollBy({ left: x > see.l && x < see.r ? 0 : x - mid(see)[0], top: y - see.t - part * high(see), behavior: 'instant' });
+            }
+            if (inside(view, ...now()))
+                return true;
+            kept.looks = Infinity;
         }
-        return true;
+        return false;
     }
 
     /* ---- what was found ---- */
 
-    /* What says a press on `el' is heard: true if in `on', false if nothing
-       does, null if it can't be known. React hears on its root and keeps
-       what to do by the element. */
-    const reacts = (e) => Object.keys(e).find((k) => k.startsWith('__reactProps$'));
+    /* Whether a press on `el' is heard: true if in `on', 'maybe' if further up or
+       by what can't be looked into, false if nothing hears it, null if that
+       can't be known. React hears on its root, or a portal's, and keeps what
+       to do by the element. */
+    const has = (e, key) => Object.keys(e).find((k) => k.startsWith(key));
     const heard = window[Symbol.for('shotbox: heard')] ?? null;
+    const own = (e) => (typeof e.onclick === 'function' || heard?.has(e)) && !has(e, '__reactContainer$') && !(e !== document && has(e, '_reactListening'));
     const hears = (el, on) =>
     {
-        const react = [el, on].some(reacts);
         for (let e = el, inner = true; e; e = up(e))
         {
-            const props = e[reacts(e)] ?? {};
-            if (typeof e.onclick === 'function' || Object.keys(props).some((k) => HEARD.test(k.replace(/^on|Capture$/g, '')) && props[k])
-                || heard?.has(e) && !Object.keys(e).some((k) => k.startsWith('__reactContainer$')))
-            {
-                if (inner)
-                    return true;
-                if (!react)
-                    return null;
-            }
+            const props = e[has(e, '__reactProps$')] ?? {};
+            if (heard ? heard.get(e) === 'closed' : e === el && e.localName.includes('-') && !e.shadowRoot)
+                return 'maybe';
+            if (own(e) || Object.keys(props).some((k) => HEARD.test(k.replace(/^on|Capture$/g, '')) && props[k]))
+                return inner || 'maybe';
             inner &&= e !== on;
         }
-        return react || heard && !heard.has(document) && !heard.has(window) ? false : null;
+        return heard && !own(document) && !own(window) ? false : null;
     };
     /* All that lies over it by its position, or by itself. */
     const layer = (by, el) =>
@@ -204,6 +208,7 @@ export const judge = ({ state, scroll, tell }) => ({
     /* Said of the link already, unless its ::after only draws something. */
     const cards = areas.filter((a) => a.how === 'card' && a.kept.spots.filter((s) => s.got?.what === 'works').length > a.kept.spots.length / 2);
     let left = 0;
+    const gone = [...state.areas].filter(([e, had]) => !e.isConnected && Object.values(had).some((k) => k.spots.some((s) => !/none|works/.test(s.got?.what)))).length;
     for (const a of areas)
     {
         const { i, how, on, points, kept: { spots } } = a, { el } = i;
@@ -218,7 +223,7 @@ export const judge = ({ state, scroll, tell }) => ({
             if (heeds === true || !by.isConnected)
                 continue;
             /* The link says already that a press here is meant for it. */
-            const sure = how === 'card' || heeds === false;
+            const sure = how === 'card' ? heeds !== 'maybe' : heeds === false;
             const over = to ?? (what === 'covered' ? wholeOf(by, el) : how === 'block' && under(by, el) ? null : layer(by, el));
             const key = [what, sure, over && items.indexOf(at.get(over))].join();
             sets.set(key, [...sets.get(key) ?? [], { s, what, over, sure }]);
@@ -241,12 +246,16 @@ export const judge = ({ state, scroll, tell }) => ({
                 dead: how === 'card' ? `its link is stretched over ${label(on.el)}, but a press on ${part} of that does nothing: ${label(over ?? el)} is on top, ${where}`
                     : `looks pressable (${points ? 'a pointer cursor' : 'it changes under the pointer'}), but a press on ${part} of it does nothing${over ? `: ${label(over)} is on top` : ''}, ${where}`,
                 covered: `${part} of it is under ${label(over ?? el)}, which takes the press, ${where}`,
-            }[what] ?? `a press on ${part} of it works "${name(over)}" instead, ${where}`;
-            add(what === 'shared' ? 'covered' : what, el, near, sure ? words : `${words}, unless a script that can't be seen from here hears it`,
+            }[what] ?? `a press on ${part} of it works ${name(over) ? `"${name(over)}"` : `${label(over)}, which has no name, at ${Math.round(at.get(over).r.l)}, ${Math.round(at.get(over).r.t)}`} instead, ${where}`;
+            add(what === 'shared' ? 'covered' : what, el, near, sure ? words : `${words}, unless something that can't be seen from here hears it`,
                 { by: over, spot, unsure: !sure });
         }
     }
-    if (left)
-        add(away, root, view, `${left} controls or blocks were never wholly in view and clear of what's over them, or are out of view`, { unsure: true });
+    if (left || gone)
+        add(away, root, view, `${left + gone} of ${areas.length + gone} controls and blocks weren't wholly asked about: `
+            + [left && `${left} out of view or never clear of what's over them`, gone && `${gone} gone as it scrolled`,
+               state.grew && 'the page grew as it scrolled, and wasn\'t followed', late && `stopped at the limit of ${late / 1000} s`].filter(Boolean).join('; '), { unsure: true });
+    for (const i of items.filter((p) => live(p) && some(p.r) && heard?.get(p.el) === 'closed'))
+        add(away, i.el, i.r, 'a closed shadow root, not looked into', { unsure: true });
     return false;
 };

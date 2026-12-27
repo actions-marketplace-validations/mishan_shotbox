@@ -125,7 +125,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
     /* Never what's typed in a field, which can be anything. */
     const typed = (el) => el.isContentEditable || is(el, 'textarea, select') || el.querySelector('[contenteditable]');
     const quoted = (el, words) => el.isContentEditable ? 'a word' : `"${words}"`;
-    const name = (el) => said(el.getAttribute('aria-label') || el.getAttribute('alt')
+    const name = (el) => said(el === root ? document.title : el.getAttribute('aria-label') || el.getAttribute('alt')
         || (typed(el) ? '' : el.textContent)
         || (is(el, 'input[type=submit], input[type=button], input[type=reset]') ? el.value : '') || el.getAttribute('title')
         || el.getAttribute('placeholder') || '');
@@ -317,7 +317,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
             for (const k of kids(el))
                 if (k.nodeType === 1)
                     walk(k, next);
-                else if (k.nodeType === 3 && k.data.trim())
+                else if (k.nodeType === 3 && !instead && k.data.trim())
                     texts.push(k);
         if (texts.length && !item.hidden)
         {

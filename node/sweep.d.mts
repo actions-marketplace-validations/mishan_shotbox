@@ -7,7 +7,7 @@
 import type { BrowserContext, Page } from 'playwright';
 
 import type { Finding, Ignore, LayoutOptions } from './layout.mjs';
-import type { SpotFinding, SpotIgnore } from './spots.mjs';
+import type { SpotFinding, SpotIgnore, SpotsOptions } from './spots.mjs';
 
 export interface SweepView
 {
@@ -36,8 +36,8 @@ export interface SweepOptions extends Omit<LayoutOptions, 'ignore'>
 {
     /** Of spots()'s kinds too, with `spots`. */
     ignore?: readonly (Ignore | SpotIgnore)[];
-    /** spots() on each page too: false. */
-    spots?: boolean;
+    /** spots() on each page too, with its `limit' if given: false. */
+    spots?: boolean | Pick<SpotsOptions, 'limit'>;
     /** [390, 1280] */
     widths?: readonly number[];
     /** 900 */

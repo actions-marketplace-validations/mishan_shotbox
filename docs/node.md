@@ -20,7 +20,7 @@ import { serve, checks, pageErrors, layout, launch, until, gif, sealed,
 - `layout(page, { touch, kinds, ignore })`: what's cut off, covered, off
   the side, overlapping, too small, broken, squeezed, spilled or faint in the
   page as it stands: [Layout](#layout).
-- `spots(page, { ignore, scroll })`: what looks pressable but does nothing,
+- `spots(page, { ignore, scroll, limit })`: what looks pressable but does nothing,
   and what a press works instead: [Spots](#spots).
 - `sweep(context, pages, options)`: that for every page at every width, theme
   and text size, against the last release's list: [Sweep](#sweep).
@@ -176,7 +176,8 @@ const { findings, notes } = await spots(page, {
 A press on part of a card can do nothing while the rest of the card opens a
 page: something lies over the card's link. `spots` goes over every control,
 and every block that looks as one, 12 px at a time, and asks the browser what
-is on top there. It presses nothing, so it's safe on any page.
+is on top there. It presses, hovers over and focuses nothing. But it scrolls,
+and what the page does then, it does: loads the next rows, counts a view.
 
 | Kind | What it finds | Its words |
 |---|---|---|
@@ -194,16 +195,25 @@ dialog, a row that only lights up under the pointer, and fewer than three
 spots, such as a badge on a corner. Two controls that share an edge are
 `layout`'s `overlap`.
 
-It scrolls, and puts everything back: a spot under a sticky bar is asked about
-once it's clear of it. `scroll: false` asks only about what's in view, as for a
-menu that scrolling would close. A note says how many controls it couldn't ask
-about, and names an iframe, which it doesn't look into (give `spots` the frame).
+It scrolls since a spot under a sticky bar can be asked about only once it's
+clear of it, and puts everything back. It goes to what was there at the start,
+and never past where the page ended then, so a feed gets a few batches more and
+a list that draws only the rows in view doesn't keep it from the rest.
+`scroll: false` asks only about what's in view, as for a menu that scrolling
+would close. After `limit`, 20,000 ms, it stops.
 
-A block with a pointer cursor and no link may hear a press by a script. React
-says so by the element, and Chromium by its inspector, which isn't asked in a
-frame. Where neither can tell, in Firefox and WebKit or where something further
-up hears every press, it's a note and not a finding. Words over a card's link
-are always a finding there, so accept those that hear a press themselves.
+**What it didn't ask about** is a note, with how many of the controls and blocks
+and why: `2127 of 3001 controls and blocks weren't wholly asked about: 2127 out
+of view or never clear of what's over them; stopped at the limit of 20 s`. No
+findings with such a note isn't a clean page. An iframe is one too (give
+`spots` the frame), and in Chromium a closed shadow root.
+
+**Who hears a press** on a block with a pointer cursor, React says by the
+element, and Chromium by its inspector, which isn't asked in a frame. It's a
+note and not a finding where that can't be told: in Firefox and WebKit, or
+where something further up hears presses, or a closed shadow root is there.
+Words over a card's link are always a finding if nothing is known to hear them,
+so in Firefox and WebKit accept those that do.
 
 200 controls on 100 cards take about 2 s.
 
@@ -258,7 +268,8 @@ without `save`, it throws.
 no bigger than 480 by 320. `spots: true` looks for [those](#spots) too, with a
 ring on the spot in the picture; an `ignore` can then be of their kinds. `kinds`
 doesn't limit them, and after `open` they're asked without scrolling. `notes`
-are theirs and `layout`'s, and never fail anything.
+are theirs and `layout`'s, and never fail anything: read them, as what wasn't
+asked about is there. `spots: { limit: 60000 }` gives each page longer.
 
 ## Before and after
 

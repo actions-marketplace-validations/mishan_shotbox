@@ -24,42 +24,64 @@ import { settle } from './visit.mjs';
 
 export const SPOTS = ['dead', 'covered', 'stray'];
 
-const look = new Function('options', `return (${measure})(options, (${judge})(options));`);
+/* After what the last scroll set off, which comes with the next frame. */
+const look = new Function('options', `return new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))
+    .then(() => (${measure})(options, (${judge})(options)));`);
 
-/* What has a listener for a press: only Chromium's inspector says. A frame's
-   isn't asked, whose document it may not be. */
+/* What has a listener for a press, or a closed shadow root: only Chromium's
+   inspector says. A frame's isn't asked, whose document it may not be. Playwright
+   has listeners of its own on the window, once it has looked for something. */
 const hear = async (page) =>
 {
     const chrome = await page.context?.().newCDPSession(page).catch(() => null);
-    await chrome?.send('Runtime.evaluate', { includeCommandLineAPI: true, expression: `{
+    if (!chrome)
+        return;
+    await chrome.send('Runtime.evaluate', { includeCommandLineAPI: true, expression: `{
         const walk = (home) => [...home.querySelectorAll('*')].flatMap((e) => e.shadowRoot ? [e, ...walk(e.shadowRoot)] : e);
-        window[Symbol.for('shotbox: heard')] = new Set([window, document, ...walk(document)].filter((e) =>
-            Object.keys(getEventListeners(e)).some((k) => /^(click|dblclick|(mouse|pointer)(down|up)|touch(start|end))$/.test(k))));
+        window[Symbol.for('shotbox: heard')] = new Map([window, document, ...walk(document)].filter((e) =>
+            Object.entries(getEventListeners(e)).some(([k, all]) => /^(click|dblclick|(mouse|pointer)(down|up)|touch(start|end))$/.test(k)
+                && all.some((l) => !/_hitTargetInterceptor/.test(l.listener)))).map((e) => [e, 'heard']));
     }` });
-    await chrome?.detach();
+    const hosts = (n) => [...n.shadowRoots?.some((r) => r.shadowRootType === 'closed') ? [n] : [], ...[...n.children ?? [], ...n.shadowRoots ?? []].flatMap(hosts)];
+    for (const { backendNodeId } of hosts((await chrome.send('DOM.getDocument', { depth: -1, pierce: true })).root))
+    {
+        const { object } = await chrome.send('DOM.resolveNode', { backendNodeId });
+        await chrome.send('Runtime.callFunctionOn', { objectId: object.objectId,
+            functionDeclaration: 'function () { window[Symbol.for("shotbox: heard")].set(this, "closed"); }' });
+    }
+    await chrome.detach();
 };
 
-export async function spots (page, { ignore = [], scroll = true } = {})
+export async function spots (page, { ignore = [], scroll = true, limit = 20000 } = {})
 {
     checkIgnores(ignore, SPOTS);
+    if (!(limit > 0))
+        throw new TypeError(`spots: limit is a time in milliseconds, not ${limit}`);
+    /* One that's no selector throws here, before anything is moved. */
+    await page.evaluate((all) => all.forEach((s) => document.querySelector(s)), ignore.map((i) => i.selector));
+    const start = Date.now();
     await settle(page);
 
-    const state = await page.evaluateHandle(() => ({ areas: new Map(), was: new Map(), scrolls: 0 }));
+    const state = await page.evaluateHandle(() => ({ areas: new Map(), was: new Map() }));
     const options = { kinds: SPOTS, ignore, faint: [], state, scroll };
+    const back = ({ was }) => was.forEach(([left, top], e) => e.scrollTo({ left, top, behavior: 'instant' }));
 
     try
     {
         while ((await page.evaluate(look, options)).more)
-            await settle(page);
+            if (Date.now() - start > limit)
+            {
+                options.late = limit;
+                break;
+            }
+        await page.evaluate(back, state);
+        await hear(page);
+        return sorted(await page.evaluate(look, { ...options, tell: true }), ignore, SPOTS);
     }
     finally
     {
-        await page.evaluate(({ was }) => was.forEach(([left, top], e) => e.scrollTo({ left, top, behavior: 'instant' })), state);
+        await page.evaluate(back, state);
+        await page.evaluate(() => { delete window[Symbol.for('shotbox: heard')]; });
+        await state.dispose();
     }
-    await settle(page);
-    await hear(page);
-    const got = await page.evaluate(look, { ...options, tell: true });
-    await page.evaluate(() => { delete window[Symbol.for('shotbox: heard')]; });
-    await state.dispose();
-    return sorted(got, ignore, SPOTS);
 }

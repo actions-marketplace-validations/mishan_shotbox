@@ -253,13 +253,13 @@ export async function sweep (context, pages, {
                     crops.set(same, await crop(page, f, path.join(out, 'crops', `${crops.size + 1}.png`)).catch(() => null));
             }
             for (const n of notes)
-                if (!/out of view/.test(n.detail))
+                if (kinds === SPOTS || !/out of view/.test(n.detail))
                     note(unsure, view, n);
         };
 
         /* First, as its picture has the spot marked. */
         if (pressed)
-            await hear(SPOTS, (accepted) => spots(page, { ignore: accepted, scroll: !open }));
+            await hear(SPOTS, (accepted) => spots(page, { ...pressed, ignore: accepted, scroll: !open }));
         for (const end of [false, true])
         {
             /* The end too, where a fixed bar covers most; scrolling would
