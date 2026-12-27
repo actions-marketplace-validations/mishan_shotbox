@@ -48,7 +48,7 @@ window = [1280, 800]
 
 It reaches the ports it was lent and nothing else, so `--internet` fails, and
 its sound goes nowhere. Its pages can't reach its driver, which would start any
-program for them. It needs what a session with `--net loopback` does, and
+program for them, and nor can those of your other browsers. It needs what a session with `--net loopback` does, and
 nftables. `shotbox doctor` says what's missing to drive Chrome and Firefox, and
 where to get it.
 
@@ -121,6 +121,26 @@ was typed is read back: its letters and digits must be all that the field gained
 
 `--config FILE`, for `list` and `up`, takes the targets from another file. A
 line above its tables, `use = ["phone"]`, adds those of your own config.
+
+`list --json` is for programs: a list of objects with `name`, `kind`, `why_not`
+(null if it could start now) and `sealed`, whether its browser reaches only what
+it's lent.
+
+## From Python
+
+```python
+import shotbox
+
+with shotbox.lent("chrome", ports=[8000], seconds=300) as browser:
+    browser.go("http://localhost:8000/", 30)
+    print(browser.title(), browser.run("return innerWidth"))
+```
+
+The lease, and all it started, ends with the block, or after `seconds` (1800).
+`config` is a file of targets, and `capabilities` are added to the
+target's, their lists and tables too. It raises `shotbox.Refused` where the driver says no, and
+`shotbox.Silent` where nothing answers. `shotbox.on_the_internet(address)` is
+whether an IP address is there, and not this machine's or of a network it's on.
 
 ## Leases
 

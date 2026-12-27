@@ -56,6 +56,7 @@ def one_of(args, *words):
 class Android:
     actions = ("back", "home", "keyboard", "text-size", "rotate", "theme", "permission",
                "screenshot")
+    sealed = True
 
     def __init__(self, conf):
         self.relays = []

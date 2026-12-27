@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .android import until
 from .session import NEEDS, Session, SessionError
-from .targets import no_nft
+from .targets import no_nft, unasked
 from .webdriver import Refused, Silent, ask
 
 # What each driver is told, by its name, and asked for unless the config says else.
@@ -59,9 +59,10 @@ HERE = {"chrome": ("chromedriver", chrome_lacks), "firefox": ("geckodriver", fir
 
 
 def found():
-    """The targets' names and configs of the browsers here that can be driven."""
+    """The browsers here that can be driven, by name, as targets' configs; and why the rest can't."""
+    lacks = {name: why for name, (_, look) in HERE.items() if (why := look())}
     return {name: {"kind": "browser", "driver": shutil.which(driver)}
-            for name, (driver, lacks) in HERE.items() if not lacks()}
+            for name, (driver, _) in HERE.items() if name not in lacks}, lacks
 
 
 class Ended(Exception):
@@ -69,7 +70,7 @@ class Ended(Exception):
 
 
 class Local:
-    actions = ()
+    actions, sealed = (), True
 
     def __init__(self, conf):
         self.driver = conf["driver"]
@@ -96,7 +97,7 @@ class Local:
             lease.forward(port, port)
         # Drivers and browsers look at the port they're asked by, and name their
         # own, so each is the same in there as out here.
-        listeners = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
+        listeners = unasked(), socket.create_server(("127.0.0.1", 0))
         port, told = (s.getsockname()[1] for s in listeners)
         driver = self.session.spawn([self.driver, *(a.format(port=port, socket=told) for a in self.args)])
         # A page could else have the driver start any program, with all our files.

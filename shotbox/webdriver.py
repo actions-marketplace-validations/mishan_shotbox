@@ -136,6 +136,13 @@ class Running:
         return {"webdriver": self.url, "capabilities": self.capabilities, "window": self.window}
 
 
+def merged(ours, more):
+    """Both: a list goes on in the other's, and of two that can't both be, `more`'s is it."""
+    if isinstance(ours, dict) and isinstance(more, dict):
+        return ours | {k: merged(ours[k], v) if k in ours else v for k, v in more.items()}
+    return [*ours, *more] if isinstance(ours, list) and isinstance(more, list) else more
+
+
 def marked(capabilities, word):
     """The same, for a browser that has the word where another program on this machine can see it."""
     asked = json.loads(json.dumps(capabilities))

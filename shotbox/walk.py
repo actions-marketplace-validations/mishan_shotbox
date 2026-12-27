@@ -4,7 +4,6 @@ what came of it. docs/walk.md."""
 import argparse
 import contextlib
 import fnmatch
-import io
 import json
 import os
 import re
@@ -779,10 +778,7 @@ def leased(name, site, column):
     there = urlsplit(site)
     port = there.port or {"http": 80, "https": 443}[there.scheme]
     reach = ["--port", str(port)] if there.hostname in LOOPBACK else ["--internet"]
-    said = io.StringIO()
-    with contextlib.redirect_stdout(said):
-        targets.main(["up", name, "--owner", str(os.getpid()), "--for", "2h", *reach])
-    got = json.loads(said.getvalue())
+    got = targets.take(name, "--for", "2h", *reach)
     try:
         yield got
     finally:

@@ -9,6 +9,7 @@ What a kind of target needs is its adapter's, a class made with the target's
 config, with:
   actions     the names `act` takes
   memory_gb   what it needs free
+  sealed      if it has one, whether its browser reaches only what it's lent
   lacks()     why it can't start here, or None
   start(l)    start it, given a Lease, and return, once a press works, what
               `up` prints: at least webdriver (a port in the lease's
@@ -20,6 +21,7 @@ config, with:
 import argparse
 import ctypes
 import importlib
+import io
 import ipaddress
 import json
 import os
@@ -35,7 +37,7 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager, redirect_stdout, suppress
 from pathlib import Path
 
 from . import kept
@@ -528,7 +530,7 @@ def up(a):
     if conf is None:
         raise SessionError(f"no target {a.name} in the config")
     kind = adapter(a.name, conf)
-    asked = {"config": conf, "ports": a.port, "internet": a.internet,
+    asked = {"config": conf, "ports": [*dict.fromkeys(a.port)], "internet": a.internet,
              "up": [os.getpid(), born(os.getpid())]}
     if a.owner:
         asked["owner"] = [a.owner, born(a.owner)]
@@ -585,7 +587,7 @@ def up(a):
                 break
             time.sleep(0.2)
         info = json.loads(row["info"])
-        print(json.dumps({"lease": lease, "target": a.name, **info, "ports": a.port,
+        print(json.dumps({"lease": lease, "target": a.name, **info, "ports": [*dict.fromkeys(a.port)],
                           "actions": sorted(kind.actions)}), flush=True)
         del asked["up"]
         db.execute("UPDATE leases SET asked = ? WHERE id = ?", (json.dumps(asked), lease))
@@ -593,6 +595,14 @@ def up(a):
         end(db, lease)
         raise
     return 0
+
+
+def take(name, *options):
+    """What `up` prints of a lease of this process's."""
+    said = io.StringIO()
+    with redirect_stdout(said):
+        main(["up", name, "--owner", str(os.getpid()), *options])
+    return json.loads(said.getvalue())
 
 
 def end(db, lease):
@@ -638,25 +648,32 @@ def act(a):
 
 
 def list_(a):
-    db = database()
+    db, all_ = database(), []
     for name, conf in config(a.config).items():
+        kind = None
         try:
             kind = adapter(name, conf)
             why = why_not(db, name, kind)
         except SessionError as e:
             why = str(e)
-        print(f"{name}: " + (f"no: {why}" if why else "ready"))
+        all_.append({"name": name, "kind": conf.get("kind") if isinstance(conf, dict) else None, "why_not": why,
+                     "sealed": getattr(kind, "sealed", False)})
+    if a.json:
+        print(json.dumps(all_))
+    else:
+        for t in all_:
+            print(f"{t['name']}: " + (f"no: {t['why_not']}" if t["why_not"] else "ready"))
     return 0
 
 
 def found(_):
-    from .browser import HERE, found as here
-    for name, conf in here().items():
+    from .browser import found as here
+    can, why_not = here()
+    for name, conf in can.items():
         print(f"[{name}]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in conf.items()))
-    for name, (_, lacks) in HERE.items():
-        if why := lacks():
-            sys.stderr.write(f"shotbox: no {name}: {why}\n")
-    return 0 if here() else 1
+    for name, why in why_not.items():
+        sys.stderr.write(f"shotbox: no {name}: {why}\n")
+    return 0 if can else 1
 
 
 def seconds(text):
@@ -679,6 +696,8 @@ def main(argv):
     q = sub.add_parser("list", help="the config's targets, and whether each could start now")
     where = {"type": Path, "metavar": "FILE", "help": "a file of targets, instead of the user's config"}
     q.add_argument("--config", **where)
+    q.add_argument("--json", action="store_true", help="a list of objects: name, kind, why_not, and "
+                   "sealed if its browser reaches only what it's lent")
     q.set_defaults(run=list_)
     q = sub.add_parser("found", help="the browsers here that can be driven, as a config's tables")
     q.set_defaults(run=found)

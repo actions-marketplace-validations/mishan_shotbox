@@ -3,9 +3,12 @@
 what its pages reach, and what's left of one that didn't start.
 test/browser_target_test.py."""
 
+import contextlib
 import http.server
+import io
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -13,13 +16,15 @@ import threading
 import time
 from pathlib import Path
 from unittest import mock
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent.parent))
+import shotbox  # noqa: E402
 from shotbox import browser, targets, walk, webdriver  # noqa: E402
 from shotbox.session import SessionError  # noqa: E402
 
+ASK = (HERE.parent / "fixtures/ask.html").read_bytes()
 SB = str(HERE.parent.parent / "bin/shotbox")
 fails = 0
 
@@ -38,10 +43,17 @@ def target(*args):
 class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.asked.append(self.path)
+        body = ASK if self.path.startswith("/ask?") else b"<title>Here</title>"
         self.send_response(200)
         self.send_header("Content-Type", "text/html")
         self.end_headers()
-        self.wfile.write(b"<title>Here</title>")
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(307)
+        self.send_header("Location", self.path.partition("?")[2])
+        self.end_headers()
 
     def log_message(self, *_):
         pass
@@ -70,27 +82,161 @@ def reaches(tmp, name, driver):
     options = {"chrome": "goog:chromeOptions", "firefox": "moz:firefoxOptions"}[name]
     ask = json.dumps({"capabilities": {"alwaysMatch": {options: {"binary": str(theirs)}}}})
     lent, other = served(), served()
-    code, out, err = target("up", name, "--config", config, "--port", lent.server_port, "--owner", os.getpid())
-    check(code == 0, f"{name}: it starts {err}")
-    got = json.loads(out)
+    with shotbox.lent(name, [lent.server_port] * 2, config=config, seconds=120) as page:
+        check(json.loads(target("list", "--json", "--config", config)[1])[0]["why_not"], f"{name}: it's lent")
+        page.go(f"http://localhost:{lent.server_port}/", 30)
+        check(page.title() == "Here", f"{name}: a page of the port it was lent opens")
+        ports = [lent.server_port, other.server_port, urlsplit(page.url).port]
+        page.run("""window.said = {}; for (const port of arguments[0]) for (const host of ['localhost', '127.0.0.1'])
+            fetch(`http://${host}:${port}/session`, port === arguments[0][2] ? { method: 'POST', mode: 'no-cors', body: arguments[1] } : { mode: 'no-cors' })
+                .then(() => { said[host + port] = 'answered'; }, () => { said[host + port] = 'refused'; }); return true;""", ports, ask)
+        end = time.monotonic() + 30
+        while len(said := page.run("return said")) < 6 and time.monotonic() < end:
+            time.sleep(.2)
+        got_ = [[said.get(host + str(p)) for host in ("localhost", "127.0.0.1")] for p in ports]
+        check(got_ == [["answered"] * 2, ["refused"] * 2, ["refused"] * 2] and not other.asked and not ran.exists(),
+              f"{name}: it reaches that port, not another, nor its driver {got_} {other.asked} {ran.exists()}")
+        check(not page.socket or page.socket.count("/session/") == 1 and page_listens(page), f"{name}: its console is heard {page.deaf}")
+    check(json.loads(target("list", "--json", "--config", config)[1])[0]["why_not"] is None, f"{name}: and it ends with the block")
+
+
+def ended_by_another(tmp, name):
+    """A lease that couldn't be ended is told of, and hides nothing."""
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said), shotbox.lent(name, config=tmp / f"{name}.toml", seconds=60):
+        check(target("down", "--all")[0] == 0 and not said.getvalue(), f"{name}: another ends its lease")
+    check(f"{name} may have left something running" in said.getvalue() and "no lease" in said.getvalue(), f"and that we couldn't is told {said.getvalue()}")
+
+
+def asked_for_both(tmp, name, conf):
+    """What a script asks for is added to its config's, not put in its place."""
+    config = tmp / f"{name}-both.toml"
+    key, theirs, ours, see = {
+        "chrome": ("goog:chromeOptions", {"args": ["--user-agent=theirs"]}, {"args": ["--force-device-scale-factor=3"]}, "return [navigator.userAgent, devicePixelRatio]"),
+        "firefox": ("moz:firefoxOptions", {"prefs": {"general.useragent.override": "theirs"}}, {"prefs": {"layout.css.devPixelsPerPx": "3.0"}},
+                    "return [navigator.userAgent, devicePixelRatio]")}[name]
+    config.write_text(f'[{name}]\nkind = "browser"\ndriver = "{conf["driver"]}"\ncapabilities = {in_toml({"browserName": name, key: theirs})}\n')
+    with shotbox.lent(name, config=config, capabilities={key: ours}, seconds=60) as page:
+        got = page.run(see)
+    check(got == ["theirs", 3], f"{name}: its config's capabilities and a script's {got}")
+
+
+def in_toml(value):
+    """A dict of dicts, lists and strings, as TOML has it in a line."""
+    return "{" + ", ".join(f"{json.dumps(k)} = {in_toml(v)}" for k, v in value.items()) + "}" if isinstance(value, dict) else json.dumps(value)
+
+
+INSIDE = """import socket, sys
+from shotbox import targets
+targets.join(int(sys.argv[1]))
+for port in sys.argv[2:]:
+    try:
+        socket.create_connection(("127.0.0.1", int(port)), 5).close()
+        print("came in")
+    except ConnectionRefusedError:
+        print("refused")"""
+
+
+def shut_twice(tmp, name):
+    """Each of the two that keep pages from a driver, by itself: nothing in
+    the session connects to it, and nothing a browser marks passes from outside."""
+    config = tmp / f"{name}.toml"
+    with shotbox.lent(name, config=config, seconds=60) as page:
+        ports = [urlsplit(u).port for u in (page.url, page.socket) if u]
+        relays = [words for p in Path("/proc").glob("[0-9]*") if (words := words_of(p))[2:4] == ["shotbox.targets", "relay"] and words[6] in map(str, ports)]
+        net = {words[4] for words in relays}
+        said = subprocess.run([sys.executable, "-c", INSIDE, *net, *map(str, ports)], capture_output=True, text=True, cwd=HERE.parent.parent)
+        check(len(net) == 1 and said.stdout.split("\n")[:-1] == ["refused"] * len(ports), f"{name}: nothing in there gets to its driver by {len(ports)} ports {said.stdout.split()} {said.stderr}")
+        for port in ports:
+            got = []
+            for mark in ("X: y", "Origin: http://localhost:1", "Sec-Fetch-Mode: no-cors"):
+                with socket.create_connection(("127.0.0.1", port), 10) as s, contextlib.suppress(OSError):
+                    s.sendall(f"GET /status HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{mark}\r\n\r\n".encode())
+                    got.append(b"HTTP/1.1" in s.recv(999))
+                    continue
+                got.append(False)
+            check(got == [True, False, False], f"{name}: from outside, by {port}, all but what a browser marks {got}")
+
+
+def words_of(process):
+    try:
+        return process.joinpath("cmdline").read_bytes().decode(errors="replace").split("\0") + [""] * 8
+    except OSError:
+        return [""] * 8
+
+
+def page_listens(page):
+    page.listen()
+    page.run("console.error('a fault'); return 1")
+    time.sleep(1)
+    return any("a fault" in said for said in page.errors()[0])
+
+
+@contextlib.contextmanager
+def unsealed(name, driver, folder):
+    """A browser of this machine's that has all its network, without a window."""
+    folder.mkdir()
+    with socket.create_server(("127.0.0.1", 0)) as one, socket.create_server(("127.0.0.1", 0)) as two:
+        port, told = one.getsockname()[1], two.getsockname()[1]
+    args, asked = browser.DRIVERS[Path(driver).name]
+    asked = asked | {"chrome": {"goog:chromeOptions": {"args": ["--headless=new"]}}, "firefox": {"moz:firefoxOptions": {"args": ["-headless"]}}}[name]
+    proc = subprocess.Popen([driver, *(a.format(port=port, socket=told) for a in args)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env={**os.environ, "TMPDIR": str(folder), "DBUS_SESSION_BUS_ADDRESS": "disabled:"}, start_new_session=True)
     try:
         with walk.guarded({}) as guard:
-            page = webdriver.Browser(got["webdriver"], got["capabilities"], got["window"], guard)
-            page.go(f"http://localhost:{lent.server_port}/", 30)
-            check(page.title() == "Here", f"{name}: a page of the port it was lent opens")
-            ports = [lent.server_port, other.server_port, urlsplit(got["webdriver"]).port]
-            page.run("""window.said = {}; for (const port of arguments[0]) for (const host of ['localhost', '127.0.0.1'])
-                fetch(`http://${host}:${port}/session`, port === arguments[0][2] ? { method: 'POST', mode: 'no-cors', body: arguments[1] } : { mode: 'no-cors' })
-                    .then(() => { said[host + port] = 'answered'; }, () => { said[host + port] = 'refused'; }); return true;""", ports, ask)
-            end = time.monotonic() + 30
-            while len(said := page.run("return said")) < 6 and time.monotonic() < end:
-                time.sleep(.2)
-            got_ = [[said.get(host + str(p)) for host in ("localhost", "127.0.0.1")] for p in ports]
-            check(got_ == [["answered"] * 2, ["refused"] * 2, ["refused"] * 2] and not other.asked and not ran.exists(),
-                  f"{name}: it reaches that port, not another, nor its driver {got_} {other.asked} {ran.exists()}")
+            url = f"http://127.0.0.1:{port}"
+            for _ in range(50):
+                with contextlib.suppress(webdriver.Silent):
+                    webdriver.ask(url + "/status")
+                    break
+                time.sleep(.1)
+            page = webdriver.Browser(url, asked, None, guard)
+            yield page
             page.quit()
     finally:
-        target("down", got["lease"])
+        proc.kill()
+        proc.wait()
+
+
+def from_outside(tmp, name, here):
+    """A page in another browser of the user's can't have a lent one's driver
+    start a program, before a session or in one, though a program of theirs can."""
+    config, ran, site = tmp / f"{name}.toml", tmp / f"{name}-outside", served()
+    theirs = program(tmp / f"{name}-outsider", f"echo 'Mozilla Firefox 150.0'\ntouch '{ran}'")
+    options = {"chrome": "goog:chromeOptions", "firefox": "moz:firefoxOptions"}[name]
+    ask = {"capabilities": {"alwaysMatch": {options: {"binary": str(theirs)}}}}
+    for other, conf in here.items():
+        got = targets.take(name, "--config", str(config))
+        url, caps = got["webdriver"], got["capabilities"]
+        try:
+            check(urlsplit(url).port in webdriver.UNASKED, f"{name}: its driver is where no page may ask {url}")
+            with unsealed(other, conf["driver"], tmp / f"{name}-{other}") as page:
+
+                def tried(*ports):
+                    page.go(f"http://localhost:{site.server_port}/ask?" + quote(json.dumps({"ports": ports, "body": json.dumps(ask), "at": "session"})), 30)
+                    time.sleep(3)
+                    return ran.exists()
+                idle = tried(urlsplit(url).port)
+                session = webdriver.ask(url + "/session", "POST", {"capabilities": {"alwaysMatch": caps}}, 60)
+                heard = session["capabilities"].get("webSocketUrl")
+                busy = tried(urlsplit(url).port, *([urlsplit(heard).port] if isinstance(heard, str) else []))
+                webdriver.ask(f"{url}/session/{session['sessionId']}", "DELETE")
+                check(page.title() == "Ask" and not idle and not busy, f"{name}: a page in another {other} can't use its driver {idle} {busy}")
+            with contextlib.suppress(webdriver.Refused, webdriver.Silent):
+                webdriver.ask(url + "/session", "POST", ask, 20)
+            check(ran.exists(), "though a program can")
+        finally:
+            targets.main(["down", got["lease"]])
+        ran.unlink(missing_ok=True)
+
+
+def listed(tmp):
+    config = tmp / "listed.toml"
+    config.write_text('[here]\nkind = "browser"\ndriver = "/none"\n[there]\nkind = "webdriver"\nurl = "http://127.0.0.1:9"\n[odd]\nkind = "x"\n')
+    got = {t["name"]: t for t in json.loads(target("list", "--json", "--config", config)[1])}
+    check([(got[n]["kind"], got[n]["sealed"], bool(got[n]["why_not"])) for n in ("here", "there", "odd")]
+          == [("browser", True, True), ("webdriver", False, True), ("x", False, True)] and "/none" in got["here"]["why_not"], f"a list for programs {got}")
+    check(shotbox.on_the_internet("8.8.8.8") and not shotbox.on_the_internet("127.0.0.1") and issubclass(shotbox.Refused, Exception), "what a script may ask for is there")
 
 
 def unstarted(tmp):
@@ -128,7 +274,7 @@ def told(tmp):
     path = tmp / "path"
     path.mkdir()
     with mock.patch.dict(os.environ, {"PATH": str(path)}):
-        check(browser.found() == {} and "no Chrome" in browser.chrome_lacks(), "no browser here")
+        check(browser.found()[0] == {} and "no Chrome" in browser.chrome_lacks(), "no browser here")
         program(path / "chromium", "echo Chromium 159.0.1.2 built")
         why = browser.chrome_lacks()
         check(all(w in why for w in ("no chromedriver", "159.0.1.2", "https://")), f"its driver is missing: {why}")
@@ -137,11 +283,13 @@ def told(tmp):
         check(all(w in why for w in ("158.0.9.9", "159.0.1.2")), f"it's another version's: {why}")
         program(path / "chromedriver", "echo 'ChromeDriver 159.0.9.9 (x)'")
         program(path / "firefox", "echo Mozilla Firefox 162.0")
-        program(path / "geckodriver", "echo 'geckodriver 0.29.0 (x)'")
-        check([*browser.found()] == ["chrome"] and "0.29.0, too old" in browser.firefox_lacks(), "one is there, and the other's driver is too old")
+        program(path / "geckodriver", f"echo asked >> '{tmp}/asked'; echo 'geckodriver 0.29.0 (x)'")
+        check([*browser.found()[0]] == ["chrome"] and "0.29.0, too old" in browser.firefox_lacks(), "one is there, and the other's driver is too old")
+        (tmp / "asked").unlink()
     with mock.patch.dict(os.environ, {"PATH": f"{path}:{os.environ['PATH']}"}):
         code, out, err = target("found")
         check(code == 0 and out == f'[chrome]\nkind = "browser"\ndriver = "{path}/chromedriver"\n\n' and "no firefox" in err, f"found prints a config {out} {err}")
+        check((tmp / "asked").read_text() == "asked\n", "and asks each program once")
 
 
 def of_a_file(tmp):
@@ -163,16 +311,20 @@ def main(tmp):
     os.environ["XDG_STATE_HOME"] = str(tmp / "state")
     told(tmp)
     of_a_file(tmp)
+    listed(tmp)
     if why := browser.Local({"driver": "true"}).lacks():
         print(f"skip  a browser's leases: {why}")
         return
     unstarted(tmp)
-    here = browser.found()
-    for name, (_, lacks) in browser.HERE.items():
-        if name in here:
-            reaches(tmp, name, here[name]["driver"])
-        else:
-            print(f"skip  {name}: {lacks()}")
+    here, lacks = browser.found()
+    for name, conf in here.items():
+        reaches(tmp, name, conf["driver"])
+        from_outside(tmp, name, here)
+        asked_for_both(tmp, name, conf)
+        shut_twice(tmp, name)
+    ended_by_another(tmp, next(iter(here)))
+    for name, why in lacks.items():
+        print(f"skip  {name}: {why}")
 
 
 if __name__ == "__main__":
