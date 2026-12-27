@@ -36,7 +36,7 @@ PAGES = {
         <button onclick="document.title='x';out.textContent='Pressed'">Save</button><p id=out></p>
         <button>Twin</button><a href=/ id=other>Twin</a><button disabled>Off</button>
         <button style="visibility:hidden" aria-label="Ghost">x</button><button aria-label="Close it">x</button>""",
-    "/login": """<label>Password <input type=password id=p></label><label>Name <input id=n></label>""",
+    "/login": """<body style="height:3000px"><label>Password <input type=password id=p></label><label>Name <input id=n></label>""",
     "/echo": """<label>Password <input type=password oninput="out.textContent=this.value"></label>
         <p id=out></p>""",
     # Each has what's named, and beside it what looks like it and is fine.
@@ -327,6 +327,11 @@ def real(b, driver):
     got = b.walk([{"name": "x", "go": "/covered"}, {"name": "Down", "scroll": 300, "within": 3,
                   "after": ["true"]}, {"name": "Still down", "still": "button", "scroll": 200}], "one")
     check(got == (1, [[W, W, F]]) and "moved by -200 px" in b.why(2), f"a scroll scrolls {got} {b.why(2)}")
+    got = b.walk([{"name": "x", "go": "/covered", "scroll": -300, "within": 1}, {"name": "Box", "go": "/fine", "apart": True},
+                  {"name": "Short", "go": "/", "scroll": 300, "within": 1}], "one")
+    check(got == (1, [[B, W, B]]) and "the scroll moved nothing" in b.why(0), f"a scroll that moves nothing is broken {got} {b.why(0)}")
+    got = b.walk([{"name": "x", "go": "/covered", "away": True}, {"name": "Back", "see": "under"}], "one", checks={})
+    check(got == (1, [[W, F]]), f"a page that's away isn't looked over until it's back {got} {b.why(0)}")
 
     links = {"name": "x", "go": "/links", "mark": "a"}
     got = b.walk([links, {"name": "Far", "tap": "Far", "still": "a", "see": "Done"}], "one")
@@ -564,6 +569,24 @@ def groups(b, driver):
         page = b.out / "index.html"
         check(proc.returncode and ended(child.read_text()) and page.exists() and "cut short" in page.read_text(),
               f"{sig.name} ends a command's children, and the page says the walk was cut short")
+    for how, script in ("", "{} & wait"), (", in a session of their own", "setsid {} & wait"):
+        proc = subprocess.Popen(b.command(step(script), "one"), env=b.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(200):
+            if child.exists() and child.read_text().strip():
+                break
+            time.sleep(0.1)
+        proc.kill()
+        proc.wait()
+        check(ended(child.read_text()), f"a walk that's killed leaves none of a command's children{how}")
+
+    def stuck(argv, _real=walk.targets.main):
+        _real(argv)
+        if argv[0] == "down":
+            raise walk.SessionError("lease abc is still on")
+    with mock.patch.object(walk.targets, "main", stuck), mock.patch.dict(os.environ, b.env), contextlib.redirect_stdout(io.StringIO()):
+        status = walk.main(b.command([{"name": "x", "go": "/"}], "one")[2:])
+    check((status, b.headline()) == (2, "Nothing wrong found in the 1 taken; one's lease didn't end")
+          and "lease abc is still on" in (b.out / "index.html").read_text(), f"a lease that didn't end is told {status} {b.headline()}")
 
 
 def commands(b, driver):
@@ -584,7 +607,7 @@ def commands(b, driver):
     steps = [page, {**page, "full": True}, {**page, "only": ["t*"]}]
     got = b.walk(steps, "one", "two", short=["two"], note="How it <was>")
     check("<p>How it &lt;was&gt;</p>" in b.page, "a note is at the top, as words")
-    check(got == (0, [[W, W, L], [W, L, W]]) and "the short walk" in b.why(1, 1) and "only for t*" in b.why(2)
+    check(got == (0, [[W, W, L], [W, L, W]]) and b.why(1, 1) == "Skipped here on purpose. Checked in one." and b.why(2) == "Skipped here on purpose. Checked in two."
           and "<h1>Nothing wrong found in the 4 taken; 2 of 6 left out: 1 on one, 1 on two" in b.page
           and "<h2>Not tried, or not all checked</h2>" in b.page, f"steps left out are said to be {got}")
     got = b.walk([{"name": "x", "go": "/"}], "one", checks={})
@@ -593,20 +616,34 @@ def commands(b, driver):
 
     outs = []
     for on in ("one", "two"):
-        b.walk(steps[:1], on)
+        b.walk(steps[:1], on, more=("--build", "abc <1>"))
         outs.append(b.out)
     both = b.tmp / "both"
-    def join(*dirs):
-        return subprocess.run([SB, "walk", *(x for d in dirs for x in ("--join", str(d))), "--out", str(both)],
+    def join(*dirs, more=()):
+        return subprocess.run([SB, "walk", *(x for d in dirs for x in ("--join", str(d))), *more, "--out", str(both)],
                               env=b.env, capture_output=True, text=True)
     r = join(*outs)
     page = (both / "index.html").read_text()
     check(r.returncode == 0 and "All 2 work" in page and all((both / p).exists() for p in ("1-1-1.png", "2-1-1.png")),
           f"two walks on one page {r.stdout}{r.stderr}")
     check(f"http://localhost:{b.site}" in page, "the page says which site it was")
-    for what, step, kw in (("steps", {**page_, "go": "/fine"}, {}), ("site", page_, {"site": f"http://127.0.0.1:{b.site}"}),
+    check("<p>Built from abc &lt;1&gt;</p>" in page, "and what it was built from")
+    both = b.tmp / "gone"
+    r = join(*outs, more=("--lost", "three"))
+    page = (both / "index.html").read_text()
+    said = "Nothing wrong found in the 2 taken; 1 of 3 not tried: 1 on three"
+    check(r.returncode == 2 and r.stdout.startswith(said) and f"<h1>{said}</h1>" in page and f": {said}</title>" in page
+          and "All of three" in page, f"a target whose walk was lost is not tried {r.stdout}{r.stderr}")
+    b.walk([page_, {**page_, "only": ["two"]}], "one")
+    parts = [b.out]
+    b.walk([page_, {**page_, "only": ["two"]}], "two")
+    both = b.tmp / "where"
+    join(*parts, b.out)
+    got = json.loads((both / "results.json").read_text())["targets"][0]["results"][1]
+    check(got["why"] == "Skipped here on purpose. Checked in two.", f"where a step was taken instead is told of all that are joined {got}")
+    for what, step, kw in (("build", page_, {"more": ("--build", "def")}), ("steps", {**page_, "go": "/fine"}, {}), ("site", page_, {"site": f"http://127.0.0.1:{b.site}"}),
                            ("steps and checks", page_, {"checks": {"over": "p"}})):
-        b.walk([step], "two", **kw)
+        b.walk([step], "two", **{"more": ("--build", "abc <1>"), **kw})
         both = b.tmp / f"other{b.count}"
         r = join(outs[0], b.out)
         check(r.returncode == 2 and f"aren't of the same {what}" in r.stderr and not both.exists(), f"walks that differ in {what} aren't joined {r.stdout}{r.stderr}")

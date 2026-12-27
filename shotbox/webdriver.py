@@ -5,13 +5,9 @@ import base64
 import contextlib
 import http.client
 import json
-import secrets
-import subprocess
-import sys
 import threading
 import urllib.error
 import urllib.request
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from .session import SessionError
@@ -119,29 +115,27 @@ def marked(capabilities, word):
 
 
 class Browser:
-    def __init__(self, url, capabilities, window=None):
-        word = secrets.token_hex(16)
+    def __init__(self, url, capabilities, window, guard):
         # Ends the browser if we can't: a driver that's gone, or killed, leaves it running.
-        self.after = subprocess.Popen([sys.executable, str(Path(__file__).with_name("leftover.py"))], stdin=subprocess.PIPE, start_new_session=True)
-        self.after.stdin.write(f"{word}\n".encode())
-        self.after.stdin.flush()
+        self.guard = guard
         self.url, self.taps, self.log = None, 0, []
         # The console's errors since they were last asked for, and why any may be missing.
         self.heard, self.deaf = None, "it was never listened to"
         try:
-            self.begin(url, marked(capabilities, word), window)
+            self.begin(url, marked(capabilities, guard.word), window)
         except BaseException:
             with contextlib.suppress(Refused, Silent):
                 self.quit()
             raise
 
     def begin(self, url, capabilities, window):
+        self.guard.awaited = True
         try:
             got = ask(url + "/session", "POST", {"capabilities": {"alwaysMatch": capabilities}}, START)
         except Refused:
-            self.answered()
+            self.guard.awaited = False
             raise
-        self.answered()
+        self.guard.awaited = False
         with understood():
             self.url, caps = f"{url}/session/{got['sessionId']}", got["capabilities"]
             self.name = " ".join(str(caps[k]) for k in ("browserName", "browserVersion", "platformName")
@@ -150,11 +144,6 @@ class Browser:
             self.is_chrome = "goog:chromeOptions" in caps
         if window:
             self.post("window/rect", x=0, y=0, width=window[0], height=window[1])
-
-    def answered(self):
-        """No browser is still to come."""
-        self.after.stdin.write(b"up\n")
-        self.after.stdin.flush()
 
     def post(self, path, timeout=None, **body):
         return ask(f"{self.url}/{path}", "POST", body, timeout)
@@ -286,13 +275,8 @@ class Browser:
             return base64.b64decode(ask(self.url + "/screenshot"), validate=True)
 
     def quit(self):
-        """The browser is gone when this returns, whatever its driver says or does."""
-        try:
-            if self.heard:
-                with contextlib.suppress(Exception):
-                    self.heard.close()
-            if self.url:
-                ask(self.url, "DELETE")
-        finally:
-            self.after.stdin.close()
-            self.after.wait()
+        if self.heard:
+            with contextlib.suppress(Exception):
+                self.heard.close()
+        if self.url:
+            ask(self.url, "DELETE")

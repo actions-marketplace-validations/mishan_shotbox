@@ -19,7 +19,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
-from . import targets
+from . import leftover, targets
 from .session import SessionError
 from .webdriver import ELEMENT, LOOPBACK, Browser, Refused, Silent
 
@@ -161,6 +161,10 @@ for (const e of modal ? all(modal) : every) {
 if (!stays) scrollTo({ left: from[0], top: from[1], behavior: 'instant' });
 return [found, unseen];
 """
+# How far everything on it is scrolled.
+SCROLLS = SCRIPT + r"""
+return [[scrollX, scrollY], ...all(document).filter((e) => e.scrollLeft || e.scrollTop).map((e) => [e.scrollLeft, e.scrollTop])].join();
+"""
 # Those that can be seen, or all, as a box can be drawn by its label.
 CHOSEN = SCRIPT + r"""
 const found = all(document).filter((e) => e.matches(arguments[0])), shown = found.filter(seen);
@@ -239,8 +243,8 @@ class Secrets(dict):
 class Leased(Browser):
     """A target's browser, and what else the target can do."""
 
-    def __init__(self, got):
-        super().__init__(got["webdriver"], got["capabilities"], got.get("window"))
+    def __init__(self, got, guard):
+        super().__init__(got["webdriver"], got["capabilities"], got.get("window"), guard)
         self.lease = got["lease"]
         # By a selector: where what it finds was, and how far the page was
         # scrolled then, by more than we did ourselves since.
@@ -325,6 +329,7 @@ SHAPES = {
     "only": (lambda v: is_command(v), "a list of targets' names, * for any letters"),
     "within": (lambda v: type(v) is int and 0 < v <= 600, "seconds, 1 to 600"),
     "apart": (lambda v: isinstance(v, bool), "true or false"),
+    "away": (lambda v: isinstance(v, bool), "true or false"),
 }
 
 
@@ -411,29 +416,16 @@ def named(value, run):
     return {k: named(v, run) for k, v in value.items()} if isinstance(value, dict) else value
 
 
-class Commands:
-    """The user's own, run from the walk's folder."""
-
-    def __init__(self, folder):
-        self.folder, self.groups = folder, []
-
-    def run(self, words, seconds):
-        try:
-            code, out, err, group = targets.finish(words, seconds, cwd=self.folder)
-        except subprocess.TimeoutExpired:
-            raise Broken(f"no end to {' '.join(words)} in {seconds} s") from None
-        except OSError as e:
-            raise Broken(f"{words[0]}: {e.strerror}") from None
-        with contextlib.suppress(ProcessLookupError, PermissionError):   # a number with nothing left in it may be another's next
-            os.killpg(group, 0)
-            self.groups.append(group)
-        if code:
-            raise Broken(f"{' '.join(words)}: {(err or out or f'exit {code}').splitlines()[-1]}")
-
-    def end(self):
-        """What they left running in the background."""
-        for group in self.groups:
-            targets.end_group(group)
+def command(words, seconds, folder):
+    """Run one of the user's own, from the walk's folder."""
+    try:
+        code, out, err, _ = targets.finish(words, seconds, cwd=folder)
+    except subprocess.TimeoutExpired:
+        raise Broken(f"no end to {' '.join(words)} in {seconds} s") from None
+    except OSError as e:
+        raise Broken(f"{words[0]}: {e.strerror}") from None
+    if code:
+        raise Broken(f"{' '.join(words)}: {(err or out or f'exit {code}').splitlines()[-1]}")
 
 
 def moved(was, now):
@@ -454,7 +446,7 @@ def is_ready(browser, ready):
         raise Broken(f"the page never was ready: {ready}")
 
 
-def do(browser, site, step, secrets, commands, slow):
+def do(browser, site, step, secrets, folder, slow):
     """Take a step, and say what was wrong with it all the same."""
     within, scope, marks = step.get("within", WITHIN), step.get("in"), browser.marks
 
@@ -475,7 +467,7 @@ def do(browser, site, step, secrets, commands, slow):
         # down: only a finger's click goes to what has moved there since.
         browser.finger(it, step.get("again")) if slow or "again" in step else browser.click(it)
     if "before" in step:
-        commands.run(step["before"], max(within, 60))
+        command(step["before"], max(within, 60), folder)
     still = step.get("still")
     marked = still in marks
     if still and not marked:
@@ -499,12 +491,18 @@ def do(browser, site, step, secrets, commands, slow):
     if "act" in step:
         browser.act(*step["act"])
     if "scroll" in step:
+        was = browser.run(SCROLLS)
         browser.scroll(step["scroll"])
+
+        def scrolled():
+            if browser.run(SCROLLS) == was:
+                raise Broken("the scroll moved nothing")
+        until(within, scrolled)
     for what, there in (("see", True), ("gone", False)):
         if what in step:
             until(within, lambda at=step[what], there=there: look(browser, at, there, within))
     if "after" in step:
-        until(within, lambda: commands.run(step["after"], max(within, 60)))
+        until(within, lambda: command(step["after"], max(within, 60), folder))
     found = []
     if still:
         found = moved(marks[still], places(still))
@@ -587,13 +585,13 @@ def picture(browser, secrets, path):
     return path.name
 
 
-def one_step(browser, n, site, step, secrets, path, commands, checks, told, slow):
+def one_step(browser, n, site, step, secrets, path, folder, checks, told, slow):
     """`told` has what this target was already found to have wrong, by the
     step that found it. What goes wrong in here breaks this step, no more."""
     got, wrong, missed, taps, lost = {"result": WORKS}, [], [], browser.taps, False
     marked = {*browser.marks}
     try:
-        wrong = do(browser, site, step, secrets, commands, slow)
+        wrong = do(browser, site, step, secrets, folder, slow)
     except targets.Unable as e:
         got = {"result": NOT_TRIED, "why": str(e)}
     except Exception as e:
@@ -602,7 +600,7 @@ def one_step(browser, n, site, step, secrets, path, commands, checks, told, slow
         for what in {*browser.marks} - marked:
             browser.forget(what)
     # A broken step's page too: its errors may say why, and aren't the next one's.
-    for look in (lambda: look_over(browser, checks) if checks is not None else ([], []),
+    for look in (lambda: look_over(browser, checks) if checks is not None and not step.get("away") else ([], []),
                  lambda: lateness(browser, taps, got) if slow else ([], []),
                  lambda: pictured(browser, secrets, path, got)):
         if lost:
@@ -672,7 +670,7 @@ def pictured(browser, secrets, path, got):
 
 
 @contextlib.contextmanager
-def leased(name, site):
+def leased(name, site, column):
     there = urlsplit(site)
     port = there.port or {"http": 80, "https": 443}[there.scheme]
     reach = ["--port", str(port)] if there.hostname in LOOPBACK else ["--internet"]
@@ -685,28 +683,33 @@ def leased(name, site):
     finally:
         try:
             targets.main(["down", got["lease"]])
-        except SessionError as e:
-            sys.stderr.write(f"shotbox: {name}: {e}\n")
+        except Exception as e:
+            column["left"] = because(e)
 
 
 def left_out(step, name, short):
-    if short and step.get("full"):
-        return "this target takes the short walk"
-    if "only" in step and not any(fnmatch.fnmatchcase(name, p) for p in step["only"]):
-        return f"only for {', '.join(step['only'])}"
+    return short and step.get("full") or "only" in step and not any(fnmatch.fnmatchcase(name, p) for p in step["only"])
+
+
+def say_where(columns):
+    """Of each step that was left out, on which targets of the page it was taken."""
+    for results in zip(*(c["results"] for c in columns)):
+        on = [c["target"] for c, r in zip(columns, results) if r["result"] not in (LEFT_OUT, NOT_TRIED)]
+        for r in results:
+            if r["result"] == LEFT_OUT:
+                r["why"] = f"Skipped here on purpose. Checked in {', '.join(on) or 'none of these'}."
 
 
 def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow, column):
     """Fill a target's column: what its browser is, and a result for each step."""
     results, told, run = column["results"], {}, f"{tokens.token_hex(3)}{number}"
-    commands = Commands(folder)
 
     def rest(n, why):
         results[n:] = [{"result": NOT_TRIED, "why": brief(why, secrets)} for _ in results[n:]]
     n = last = 0
     try:
-        with leased(name, site) as got:
-            browser = Leased(got)
+        with leased(name, site, column) as got, contextlib.closing(leftover.Guard()) as guard:
+            browser = Leased(got, guard)
             column["browser"] = browser.name
             try:
                 if slow:
@@ -715,15 +718,15 @@ def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow
                     browser.listen()
                 broken = None
                 for n, step in enumerate(steps, 1):
-                    if why := left_out(step, name, short):
-                        results[n - 1] = {"result": LEFT_OUT, "why": why}
+                    if left_out(step, name, short):
+                        results[n - 1] = {"result": LEFT_OUT}
                         continue
                     if broken and not step.get("apart"):
                         results[n - 1] = {"result": NOT_TRIED, "why": broken}
                         continue
                     last = n
                     result = results[n - 1] = one_step(browser, n, site, named(step, run), secrets,
-                                                       out / f"{n}-{number}.png", commands, checks, told, slow)
+                                                       out / f"{n}-{number}.png", folder, checks, told, slow)
                     if result["result"] in (BROKEN, NOT_TRIED):
                         broken = f"step {n} " + ("broke" if result["result"] == BROKEN else "couldn't be tried")
                     elif step.get("apart"):
@@ -737,8 +740,6 @@ def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow
                     browser.quit()
     except Exception as e:
         rest(n, f"it didn't start: {because(e)}")
-    finally:
-        commands.end()
 
 
 STYLE = """
@@ -774,6 +775,7 @@ def sentence(columns):
         if any(n for _, n in on):
             said.append(f"{sum(n for _, n in on)} of {len(every)} {what}: "
                         + ", ".join(f"{n} on {t}" for t, n in on if n))
+    said += [f"{c['target']}'s lease didn't end" for c in columns if "left" in c]
     taken = every.count(WORKS) + every.count(UNSURE)
     if taken and said and not any(is_(r, what) for c in columns for r in c["results"] for what in (BROKEN, FLAWED)):
         said.insert(0, f"Nothing wrong found in the {taken} taken")
@@ -781,23 +783,23 @@ def sentence(columns):
 
 
 def pace(report):
-    said = []
-    for ms in dict.fromkeys(c["slow_ms"] for c in report["targets"]):
-        tapped = [r for c in report["targets"] if c["slow_ms"] == ms for r in c["results"] if "taps" in r]
+    said, walked = [], [c for c in report["targets"] if "slow_ms" in c]
+    for ms in dict.fromkeys(c["slow_ms"] for c in walked):
+        tapped = [r for c in walked if c["slow_ms"] == ms for r in c["results"] if "taps" in r]
         late, told = (sum(r[k] for r in tapped if "late" in r) for k in ("late", "taps"))
         unknown = sum(r["taps"] for r in tapped) - told
-        on = "" if len({c["slow_ms"] for c in report["targets"]}) == 1 else " on " + ", ".join(
-            c["target"] for c in report["targets"] if c["slow_ms"] == ms)
+        on = "" if len({c["slow_ms"] for c in walked}) == 1 else " on " + ", ".join(c["target"] for c in walked if c["slow_ms"] == ms)
         said.append((f"{late} of {told} taps met a page kept busy for {ms} ms" + (f", not known for {unknown} more" if unknown else "") if ms else "taps not slowed") + on)
     return "; ".join(said)
 
 
 def looked(report):
-    not_ = [c["target"] for c in report["targets"] if not c["looked_over"]]
+    walked = [c for c in report["targets"] if "looked_over" in c]
+    not_ = [c["target"] for c in walked if not c["looked_over"]]
     if not not_:
         some = any("unchecked" in r for c in report["targets"] for r in c["results"])
         return f"each page looked over for {', '.join(LOOKS)}" + (", but where a step says not checked" if some else "")
-    return "pages not looked over, as the walk has no [checks]" + (f": {', '.join(not_)}" if len(not_) < len(report["targets"]) else "")
+    return "pages not looked over, as the walk has no [checks]" + (f": {', '.join(not_)}" if len(not_) < len(walked) else "")
 
 
 def html(report):
@@ -826,6 +828,8 @@ def html(report):
     unstarted = "\n".join(
         f'<section class="card off"><h3>All of {c["target"]}</h3>{mark(r)}{why(r)}</section>'
         for c in columns for r in c["results"][:1] if all(r["result"] == NOT_TRIED for r in c["results"]))
+    unstarted += "".join(f"""<section class="card"><h3>{c['target']}'s lease didn't end</h3><p>{escape(c['left'])}</p></section>"""
+                         for c in columns if "left" in c)
     skipped = []
     for c in columns:
         by = {}
@@ -853,7 +857,7 @@ def html(report):
 </head>
 <body>
 <header><h1>{report["summary"]}</h1><p><small>{escape(report["walk"])}, {escape(report["site"])}, {", ".join(dict.fromkeys(c["date"] for c in columns))}, {pace(report)}, {looked(report)}</small></p>
-{"".join(f"<p>{escape(n)}</p>" for n in report.get("notes", []))}</header>
+{"".join(f"<p>{escape(n)}</p>" for n in [*([f"Built from {report['build']}"] if report["build"] else []), *report["notes"]])}</header>
 <main>
 {problems if broken or unstarted else ""}
 {f"<h2>Not tried, or not all checked</h2><ul>{''.join(skipped)}</ul>" if skipped else ""}
@@ -883,7 +887,7 @@ def tell(report, out):
     print(f"{report['summary']} ({pace(report)}; {looked(report)})\n{out / 'index.html'}")
     def any_(*what):
         return any(is_(r, w) for c in report["targets"] for r in c["results"] for w in what)
-    return 1 if any_(BROKEN, FLAWED) else 2 if any_(UNSURE, NOT_TRIED) else 0
+    return 1 if any_(BROKEN, FLAWED) else 2 if any_(UNSURE, NOT_TRIED) or any("left" in c for c in report["targets"]) else 0
 
 
 def joined(a):
@@ -895,10 +899,10 @@ def joined(a):
         except (OSError, ValueError) as e:
             raise SessionError(f"{one}: no walk's results: {e}") from None
     first = reports[0]
-    for what in ("steps", "site", "does"):
+    for what in ("steps", "site", "build", "does"):
         if any(what not in r or r[what] != first[what] for r in reports):
-            raise SessionError(f"these walks aren't of the same {'site' if what == 'site' else 'steps and checks'}")
-    names = [c["target"] for r in reports for c in r["targets"]]
+            raise SessionError(f"these walks aren't of the same {what if what in ('site', 'build') else 'steps and checks'}")
+    names = [c["target"] for r in reports for c in r["targets"]] + [*map(proper, a.lost)]
     if len({*names}) < len(names):
         raise SessionError("a target is in two of these walks")
     folder(a.out)
@@ -911,17 +915,31 @@ def joined(a):
                 del r["picture"]
                 r |= {"result": UNSURE if r["result"] == WORKS else r["result"], "unchecked": True,
                       "why": "; ".join(filter(None, [r.get("why"), f"its picture is lost: {e.strerror}"]))}
-    columns = [c for r in reports for c in r["targets"]]
+    columns = [c for r in reports for c in r["targets"]] + [
+        column(name, len(first["steps"]), "its walk left no results") for name in a.lost]
+    say_where(columns)
     notes = [*dict.fromkeys(n for r in [*reports, {"notes": a.note}] for n in r.get("notes", []))]
-    return tell({k: first[k] for k in ("walk", "site", "steps", "does")} | {"notes": notes,
+    return tell({k: first[k] for k in ("walk", "site", "build", "steps", "does")} | {"notes": notes,
                  "summary": sentence(columns), "targets": columns}, a.out)
+
+
+def proper(name):
+    if not re.fullmatch(r"\w[\w-]*", name):
+        raise SessionError(f"no target {name!r}")
+    return name
+
+
+def column(name, steps, why, **more):
+    return {"target": name, "browser": "", "date": "", **more, "results": [{"result": NOT_TRIED, "why": why} for _ in range(steps)]}
 
 
 def run(a, secrets):
     if a.join:
-        if a.walk or a.on:
+        if a.walk or a.on or a.build:
             raise SessionError("--join takes the results of walks, and walks nothing itself")
         return joined(a)
+    if a.lost:
+        raise SessionError("--lost goes with --join")
     if not (a.walk and a.on):
         raise SessionError("a walk needs a WALK.toml and an --on or a --short, or a --join")
     shorts, a.on = {n for n, short in a.on if short}, [n for n, _ in a.on]
@@ -929,23 +947,20 @@ def run(a, secrets):
     if len({*a.on}) < len(a.on):
         raise SessionError("each target is walked once")
     for name in a.on:
-        if not re.fullmatch(r"\w[\w-]*", name):
-            raise SessionError(f"no target {name!r}")
-        if all(left_out(step, name, name in shorts) for step in steps):
+        if all(left_out(step, proper(name), name in shorts) for step in steps):
             raise SessionError(f"{name} would take no step of it")
     for step in steps:
         if isinstance(step.get("type"), dict):
             secrets.read(step["type"]["secret"])
     folder(a.out)
-    columns = [{"target": name, "browser": "", "date": "", "slow_ms": a.slow, "looked_over": checks is not None,
-                "results": [{"result": NOT_TRIED, "why": "the walk was cut short before it"} for _ in steps]}
-               for name in a.on]
+    columns = [column(name, len(steps), "the walk was cut short before it", slow_ms=a.slow, looked_over=checks is not None) for name in a.on]
     with contextlib.suppress(KeyboardInterrupt, SystemExit):
-        for number, column in enumerate(columns, 1):
-            column["date"] = time.strftime("%Y-%m-%d %H:%M %Z")
-            walk_on(column["target"], number, site, steps, secrets, a.out, a.walk.resolve().parent, checks,
-                    column["target"] in shorts, a.slow, column)
-    return tell(secrets.clean({"walk": a.walk.stem, "site": site, "does": [steps, checks], "notes": a.note, "summary": sentence(columns),
+        for number, one in enumerate(columns, 1):
+            one["date"] = time.strftime("%Y-%m-%d %H:%M %Z")
+            walk_on(one["target"], number, site, steps, secrets, a.out, a.walk.resolve().parent, checks,
+                    one["target"] in shorts, a.slow, one)
+    say_where(columns)
+    return tell(secrets.clean({"walk": a.walk.stem, "site": site, "build": a.build, "does": [steps, checks], "notes": a.note, "summary": sentence(columns),
                                "steps": [s["name"] for s in steps], "targets": columns}), a.out)
 
 
@@ -967,6 +982,10 @@ def main(argv):
                    help="the same, without the steps marked full")
     p.add_argument("--join", action="append", type=Path, metavar="DIR",
                    help="instead of walking, make one page of the --out folders of walks of the same steps")
+    p.add_argument("--lost", action="append", default=[], metavar="TARGET",
+                   help="with --join, a target whose walk left no results: none of its steps was tried (repeatable)")
+    p.add_argument("--build", default="", metavar="TEXT",
+                   help="what the site was built from, for the page; walks of different builds aren't joined")
     p.add_argument("--note", action="append", default=[], metavar="TEXT",
                    help="words for the top of the page: what was walked, or how it was set up (repeatable)")
     p.add_argument("--out", type=Path, required=True, metavar="DIR", help="a new or empty folder")
