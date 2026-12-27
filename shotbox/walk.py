@@ -384,8 +384,8 @@ def holds(value, had, text):
     if any(c.isalnum() for c in text):      # else what it's made of is all there is to go by
         value, had, text = ("".join(c for c in s.casefold() if c.isalnum()) for s in (value, had, text))
     before, after = (len(os.path.commonprefix(pair)) for pair in ((had, value), (had[::-1], value[::-1])))
-    return value == text or len(value) == len(had) + len(text) and any(
-        value.startswith(text, n) for n in range(len(had) - after, before + 1))
+    return value == text or (len(value) == len(had) + len(text)
+                             and value.find(text, len(had) - after, before + len(text)) != -1)
 
 
 def is_place(at):
