@@ -69,8 +69,8 @@ see = "Nothing bought"
 ```
 
 The page and the printed line say how many taps did meet a busy page, and
-`results.json` has it for each step (`taps`, `late`), and `slow_ms`, 0
-without. A page that calls `document.open()` drops what keeps it busy, so taps
+`results.json` has it for each step (`taps`, and `late` where the driver could
+say), and `slow_ms`, 0 without. A page that calls `document.open()` drops what keeps it busy, so taps
 on it aren't late; a key's `press` never is. It needs Chrome, on this machine
 or the Android phone; any other browser's steps are not tried, as Firefox's
 driver waits for the page before it moves the finger on. `again` without

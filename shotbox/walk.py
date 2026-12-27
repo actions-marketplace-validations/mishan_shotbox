@@ -271,7 +271,7 @@ def one_step(browser, site, step, secrets, path, slow):
             why = "; ".join(filter(None, [got.get("why"), str(e)]))
             got |= {"result": BROKEN, "why": why, "silent": isinstance(e, Silent)}
     if slow and browser.taps > before:
-        got |= {"taps": browser.taps - before, "late": 0}
+        got["taps"] = browser.taps - before
         with contextlib.suppress(Refused, Silent):
             got["late"] = browser.late()
     return got
@@ -357,8 +357,11 @@ def sentence(columns):
 def pace(report):
     if not report["slow_ms"]:
         return "taps not slowed"
-    late, taps = (sum(r.get(k, 0) for c in report["targets"] for r in c["results"]) for k in ("late", "taps"))
-    return f"{late} of {taps} taps met a page kept busy for {report['slow_ms']} ms"
+    tapped = [r for c in report["targets"] for r in c["results"] if "taps" in r]
+    late, told = (sum(r[k] for r in tapped if "late" in r) for k in ("late", "taps"))
+    unknown = sum(r["taps"] for r in tapped) - told
+    return (f"{late} of {told} taps met a page kept busy for {report['slow_ms']} ms"
+            + (f", not known for {unknown} more" if unknown else ""))
 
 
 def html(report):

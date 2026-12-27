@@ -254,6 +254,11 @@ def slow(b, driver):
     check(got == (0, [[W] * 4]) and told == [(2, 2), (None, None), (1, 1), (1, 0)]
           and "3 of 4 taps met" in b.said and "3 of 4 taps met" in b.page,
           f"it counts the taps that were late {got} {told} {b.why(0)} {b.said}")
+    from unittest import mock
+    with mock.patch.dict(os.environ, b.env), mock.patch.object(webdriver.Browser, "late", side_effect=webdriver.Refused("no", "")):
+        walk.main([*b.command([{"name": "Link", "go": "/", "tap": {"css": "#other"}}], "one")[2:], "--slow"])
+    page = (b.out / "index.html").read_text()
+    check("0 of 0 taps met" in page and "not known for 1 more" in page, "a count of late taps that can't be had isn't told as none")
     PAGES["/over"] = SLIDE + "<div style='position:fixed;inset:0'></div>"
     got = b.walk([{"name": "x", "go": "/over", "tap": "Close", "again": 100, "within": 1}], "one")
     check(got == (1, [[B]]) and "lies over" in b.why(0), f"what's covered isn't tapped twice {b.why(0)}")
