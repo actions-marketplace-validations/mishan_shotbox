@@ -200,6 +200,7 @@ class Android:
                         str(lease.scratch / "base")], check=True)
         self.tools(lease)
         self.boot(lease, "-snapshot", "clean", "-no-snapshot-save")
+        self.set_clock(lease)
         for port in lease.asked["ports"]:
             self.adb(lease, "reverse", f"tcp:{port}", f"tcp:{lease.forward(port)}")
         if lease.asked["internet"]:
@@ -208,6 +209,14 @@ class Android:
             self.shell(lease, f"settings put global http_proxy localhost:{port.strip()}")
         self.works(lease, url)
         return {"webdriver": url, "capabilities": CAPABILITIES}
+
+    def set_clock(self, lease):
+        """From the snapshot's to this machine's, by which chromedriver stamps
+        a touch. Before Chrome starts, as it reads the clock once."""
+        sent = time.time()
+        self.shell(lease, "date")
+        now = time.time()
+        self.shell(lease, f"su 0 cmd alarm set-time {round((now + now - sent) * 1000)}")
 
     def works(self, lease, url):
         """A touch on the glass reaches a page that WebDriver opened."""

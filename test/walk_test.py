@@ -37,6 +37,20 @@ PAGES = {
         <p id=out></p>""",
     "/reveal": """<label>Password <input type=password oninput="this.type='text'"></label>""",
 }
+# A press the page makes up, and one it hears of first and keeps to itself.
+FAR = """<p id=out></p><button style="margin-top: 3000px">Far</button><script>
+const from = performance.now(), button = document.querySelector('button');
+dispatchEvent(new PointerEvent('pointerdown'));
+const own = performance.now() - from;
+button.onpointerdown = (e) => {
+    e.stopPropagation();
+    out.textContent = [own, performance.now() - e.timeStamp].map((ms) => ms > 400 ? 'late' : 'at once').join(', ');
+};
+</script>"""
+REOPENED = """<script>onload = () => {
+    document.open(); document.write('<a href=/>Reopened</a>'); document.close(); };</script>"""
+SLIDE = (HERE.parent / "fixtures/slide.html").read_text()
+PAGES |= {"/slide": SLIDE, "/far": FAR, "/reopened": REOPENED}
 fails = 0
 
 
@@ -144,8 +158,8 @@ class Bench:
             "[[step]]\n" + "".join(f"{k} = {toml(v)}\n" for k, v in s.items()) for s in steps) or "step = []\n"))
         return [SB, "walk", str(path), *(x for n in on for x in ("--on", n)), "--out", str(self.out)]
 
-    def walk(self, steps, *on, **kw):
-        r = subprocess.run(self.command(steps, *on, **kw), env=self.env, capture_output=True, text=True)
+    def walk(self, steps, *on, more=(), **kw):
+        r = subprocess.run([*self.command(steps, *on, **kw), *more], env=self.env, capture_output=True, text=True)
         self.said = r.stdout + r.stderr
         done = self.out / "results.json"
         self.page = (self.out / "index.html").read_text() if done.exists() else ""
@@ -209,6 +223,47 @@ def real(b, driver):
               and not [*b.out.glob("*.png")], f"no picture of a page that shows it: {page} {got}")
 
 
+def slow(b, driver):
+    b.targets(one=driver)
+
+    def twice(page, said, stamps):
+        return [{"name": "Close", "go": page, "tap": "Close", "again": 140, "see": said},
+                {"name": "Stamps", "see": stamps}]
+    # A press lasts 60 ms, so the fingers come down 200 apart.
+    for more, page, said, stamps in (
+            ((), "/slide", "Refused a press", "Press 2, 200 ms apart, at once"),
+            (("--slow", "1000"), "/slide", "Took Row one", "Press 2, 200 ms apart, late"),
+            (("--slow", "1000"), "/slide#stamped", "Refused a press", "Press 2, 200 ms apart, late")):
+        got = b.walk(twice(page, said, stamps), "one", more=more)
+        check(got == (0, [[W] * 2]), f"two taps {[*more]} {page}: {said}; {stamps} {got} {b.why(0)} {b.why(1)}")
+        ms = json.loads((b.out / "results.json").read_text())["slow_ms"]
+        told = "2 of 2 taps met a page kept busy for 1000 ms" if more else "taps not slowed"
+        check(ms == (1000 if more else 0) and told in b.page and told in b.said, f"it says which it was: {told}")
+    got = b.walk([{"name": "Close", "go": "/slide", "tap": "Close", "see": "Press 1, late"}], "one", more=("--slow",))
+    check(got == (0, [[W]]), f"a single tap is late too {got} {b.why(0)}")
+    moves = {"name": "Row", "go": "/slide#moves", "tap": "Row one"}
+    for more, row in ((), "one"), (("--slow", "2000"), "two"):
+        got = b.walk([{**moves, "see": f"Took Row {row}"}], "one", more=more)
+        check(got == (0, [[W]]), f"a tap {[*more]} on a row that then moves takes row {row} {got} {b.why(0)}")
+    got = b.walk([{"name": "Far", "go": "/far", "tap": "Far", "again": 140, "see": "at once, late"},
+                  {"name": "Leave", "go": "/slide", "see": "Row"},
+                  {"name": "Link", "go": "/", "tap": {"css": "#other"}},
+                  {"name": "Reopened", "go": "/reopened", "tap": "Reopened", "see": "Front"}],
+                 "one", more=("--slow",))
+    told = [(s.get("taps"), s.get("late")) for s in b.results[0]["results"]]
+    check(got == (0, [[W] * 4]) and told == [(2, 2), (None, None), (1, 1), (1, 0)]
+          and "3 of 4 taps met" in b.said and "3 of 4 taps met" in b.page,
+          f"it counts the taps that were late {got} {told} {b.why(0)} {b.said}")
+    from unittest import mock
+    with mock.patch.dict(os.environ, b.env), mock.patch.object(webdriver.Browser, "late", side_effect=webdriver.Refused("no", "")):
+        walk.main([*b.command([{"name": "Link", "go": "/", "tap": {"css": "#other"}}], "one")[2:], "--slow"])
+    page = (b.out / "index.html").read_text()
+    check("0 of 0 taps met" in page and "not known for 1 more" in page, "a count of late taps that can't be had isn't told as none")
+    PAGES["/over"] = SLIDE + "<div style='position:fixed;inset:0'></div>"
+    got = b.walk([{"name": "x", "go": "/over", "tap": "Close", "again": 100, "within": 1}], "one")
+    check(got == (1, [[B]]) and "lies over" in b.why(0), f"what's covered isn't tapped twice {b.why(0)}")
+
+
 def stand_in(b, driver):
     b.targets(one=driver, two=driver, gone={**driver, "url": "http://127.0.0.1:9"})
     typed = {"name": "Type", "go": "/", "type": {"secret": "PW"}, "into": "Password"}
@@ -244,6 +299,8 @@ def stand_in(b, driver):
     got = b.walk([{"name": "x", "go": "/"}], "one")
     check(got == (0, [[W]]), f"a webdriver target is one already running {got} {b.said}")
 
+    got = b.walk([{"name": "x", "go": "/"}], "one", more=("--slow",))
+    check(got == (2, [[N]]) and "needs Chrome" in b.why(0), f"slow in a browser that can't be: {b.why(0)}")
 
     b.targets(odd={**driver, "url": driver["url"] + "/odd"}, one=driver)
     got = b.walk([{"name": "x", "go": "/"}], "odd", "one")
@@ -269,6 +326,7 @@ def refused(b, driver):
             ("leaves the site", [{"name": "x", "go": "//example.com/"}], {}),
             ("go of its own", [{"name": "x", "see": "y", "apart": True}], {}),
             ("need each other", [{"name": "x", "type": "y"}], {}),
+            ("again needs a tap", [{**go, "again": 100}], {}),
             ("no such thing", [{**go, "tpa": "y"}], {}),
             ("one [[step]] or more", [], {}),
             ("isn't set", [{**go, "type": {"secret": "UNSET_ONE"}, "into": "y"}], {})):
@@ -302,8 +360,10 @@ def main():
         try:
             port = next(m[1] for m in (re.search(r"on port (\d+)", line) for line in proc.stdout)
                         if m and m[1] != "0")
-            real(b, {"url": f"http://127.0.0.1:{port}", "capabilities": {"goog:chromeOptions": {
-                "binary": chrome, "args": ["--headless=new", "--window-size=900,700"]}}})
+            driver = {"url": f"http://127.0.0.1:{port}", "capabilities": {"goog:chromeOptions": {
+                "binary": chrome, "args": ["--headless=new", "--window-size=900,700"]}}}
+            real(b, driver)
+            slow(b, driver)
             print("      the real browser ran")
         finally:
             proc.terminate()

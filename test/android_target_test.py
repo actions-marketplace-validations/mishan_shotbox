@@ -22,6 +22,7 @@ from shotbox import targets  # noqa: E402
 
 SB = str(Path(__file__).resolve().parent.parent / "bin/shotbox")
 NAME = os.environ.get("SHOTBOX_ANDROID")
+SLIDE = (Path(__file__).parent / "fixtures/slide.html").read_bytes()
 fails = 0
 
 
@@ -65,6 +66,8 @@ class Page(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
+        if self.path == "/slide":
+            return self.wfile.write(SLIDE)
         self.wfile.write(b"<title>served</title><input style='width:100%;height:50vh'>"
                          b"<button style='width:100%;height:40vh' onclick='navigator.geolocation"
                          b".getCurrentPosition(() => {}, e => { document.title = e.code })'>where")
@@ -95,6 +98,30 @@ def lan():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.connect(("192.0.2.1", 9))
         return s.getsockname()[0]
+
+
+def slow(port):
+    """That a page is kept busy, and the second finger of two still on time."""
+    for more, said, late in ((), "Refused a press", "at once"), (("--slow", "1000"), "Took Row one", "late"):
+        with tempfile.TemporaryDirectory() as d:
+            walk = Path(d, "walk.toml")
+            walk.write_text(f"""site = "http://localhost:{port}"
+[[step]]
+name = "Close"
+go = "/slide"
+tap = "Close"
+again = 140
+see = "{said}"
+[[step]]
+name = "Stamps"
+see = "Press 2, 200 ms apart, {late}"
+""")
+            r = subprocess.run([SB, "walk", str(walk), "--on", NAME, "--out", f"{d}/out", *more],
+                               capture_output=True, text=True)
+            done = Path(d, "out/results.json")
+            told = "2 of 2 taps met" if more else "taps not slowed"
+            check(r.returncode == 0 and told in r.stdout, f"two taps {[*more]}: {said}, {late}; {r.stdout}{r.stderr}"
+                  f"{'' if r.returncode == 0 or not done.exists() else done.read_text()}")
 
 
 def main():
@@ -237,6 +264,8 @@ def main():
         check("502 Not on" in via(f"http://{host}:{other}/"),
               f"--internet doesn't reach {'the LAN' if host == here else 'the host'}")
     sb("down", got["lease"])
+
+    slow(port)
     return 1 if fails else 0
 
 
