@@ -20,7 +20,7 @@ SERIAL = "emulator-5554"    # in a network of the lease's own, so always free
 CHROME = "com.android.chrome"
 DRIVER = 9515
 # Changes with what prepare() does, so an older snapshot isn't resumed.
-PREPARED = 1
+PREPARED = 2
 CAPABILITIES = {"browserName": "chrome", "goog:chromeOptions": {
     "androidPackage": CHROME, "androidDeviceSerial": SERIAL}}
 # A site's question is Chrome's own, whose buttons may have only their words,
@@ -60,8 +60,8 @@ class Android:
         self.relays = []
         self.sdk, self.driver = (Path(conf[k]).resolve() for k in ("sdk", "chromedriver"))
         self.image = conf["image"].strip("/")
-        self.ram_mb, self.cores = conf.get("ram_mb", 4096), conf.get("cores", 4)
-        self.memory_gb = conf.get("memory_gb", 6)
+        self.ram_mb, self.cores = conf.get("ram_mb", 2048), conf.get("cores", 3)
+        self.memory_gb = conf.get("memory_gb", 4)
         self.adb_path = self.sdk / "platform-tools/adb"
         self.emulator = self.sdk / "emulator/emulator"
 
@@ -124,7 +124,9 @@ class Android:
         proc = self.spawn(
             lease, self.emulator, "-avd", "phone", "-port", "5554", "-no-window", "-no-audio",
              "-no-boot-anim", "-no-metrics", "-gpu", "swiftshader_indirect",
-             *options, net=net)
+             # The emulator raises a smaller hw.ramSize to 4096 for some images,
+             # without a word; QEMU takes the last -m, and -qemu goes last.
+             *options, "-qemu", "-m", str(self.ram_mb), net=net)
 
         for relay in self.relays:   # an earlier boot's, which have the ports
             relay.kill()
@@ -164,8 +166,9 @@ class Android:
         (lease.base / "phone.ini").write_text(f"path={avd}\ntarget={target}\n")
         (avd / "config.ini").write_text("".join(f"{k}={v}\n" for k, v in {
             "abi.type": abi, "hw.cpu.arch": abi, "hw.cpu.ncore": self.cores,
-            "hw.ramSize": self.ram_mb, "hw.lcd.width": 1080, "hw.lcd.height": 2400,
-            "hw.lcd.density": 420, "disk.dataPartition.size": "6G", "tag.id": tag,
+            # 411 dp wide, as a 1080 px phone at 420 dpi, in less memory.
+            "hw.ramSize": self.ram_mb, "hw.lcd.width": 720, "hw.lcd.height": 1600,
+            "hw.lcd.density": 280, "disk.dataPartition.size": "6G", "tag.id": tag,
             # With either, the phone hides its own keyboard or back gesture.
             "hw.keyboard": "no", "hw.mainKeys": "no",
             "hw.gpu.enabled": "yes", "hw.gpu.mode": "swiftshader_indirect",

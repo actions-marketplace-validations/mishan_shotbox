@@ -4,6 +4,13 @@
 
 ### Changes to check when upgrading
 
+- An Android target's phone has 2 GB and 3 cores by default, not 4 GB
+  and 4, and needs 4 GB free, not 6: it passes the same walkthroughs.
+  Its screen is 720x1600 at 280 dpi, the same 411 dp wide as before,
+  so its screenshots are smaller. `ram_mb` is now what the phone gets:
+  the emulator raised anything less than 4096 to 4096 for some images.
+  The first `target up` makes its snapshot again.
+
 - A tree saved by `a11y contrast --save` before this release leaves out
   every read-only text view outside a web page when measured again with
   `--from`: it doesn't say whether anything's in it. Save it again.
@@ -21,6 +28,14 @@
 
 ### Added
 
+- `shotbox findings FILE.toml --out DIR` checks what testing found and
+  makes one page of it; `--draft` starts the file from a walk's results.
+
+- `key` takes X11's names for the symbols of printable ASCII, as
+  `xdotool` does: `exclam`, `at`, `question`, `underscore` and the rest,
+  which need no quoting in a shell (#421).
+- An unknown option's error names the likely one, by its spelling or as a
+  known guess: `start --size 800x700` asks if you meant `--screen` (#418).
 - `shotbox target up NAME --port N` lends a test a clean Android phone, in
   the emulator, whose Chrome WebDriver drives and which reaches the host's
   port N and nothing else; `target act` does what WebDriver can't: back,
@@ -109,6 +124,17 @@
 
 ### Fixed
 
+- `term` gives its program `TERM=xterm-256color`, which its terminal is,
+  not the `TERM` shotbox was started with: from GNU screen, say, programs
+  drew with 8 colors. `--shoot` with `--env TERM=NAME` or `--pass TERM`
+  still sets another.
+- A plain click held its button for no time at all, and a touch
+  interface's press recognizer ignored it: it's held 50 ms now, as a
+  hand's is (#417). `--hold 0` is still instant.
+- The same key typed or pressed twice in a row reached SDL programs on
+  X11 as the key repeating, and one that skips repeats lost a press:
+  `type aa` gave it one `a`. A key is pressed again 20 ms after it was
+  let go now, however it's pressed, `a` then `A` too (#420).
 - On X11, a tooltip or menu named as its program's window, as GTK 4
   names them where a program sets its name, is passed over by
   `--window` where that window matches too, so `check` no longer counts

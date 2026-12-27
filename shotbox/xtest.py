@@ -18,15 +18,29 @@ KEYSYMS = {
     "Tab": 0xFF09, "BackSpace": 0xFF08, "Delete": 0xFFFF, "Insert": 0xFF63,
     "Home": 0xFF50, "End": 0xFF57, "Page_Up": 0xFF55, "Page_Down": 0xFF56,
     "Left": 0xFF51, "Up": 0xFF52, "Right": 0xFF53, "Down": 0xFF54,
-    "space": 0x20, "comma": 0x2C, "period": 0x2E, "slash": 0x2F,
-    "minus": 0x2D, "equal": 0x3D, "plus": 0x2B, "Menu": 0xFF67,
-    **{f"F{n}": 0xFFBE + n - 1 for n in range(1, 13)},
+    "Menu": 0xFF67, **{f"F{n}": 0xFFBE + n - 1 for n in range(1, 13)},
+    # X11's names for printable ASCII's symbols, which need no quoting in a
+    # shell: each run of names starts at the code its first one has.
+    **{name: start + i for start, names in (
+        (0x20, "space exclam quotedbl numbersign dollar percent ampersand apostrophe "
+               "parenleft parenright asterisk plus comma minus period slash"),
+        (0x3A, "colon semicolon less equal greater question at"),
+        (0x5B, "bracketleft backslash bracketright asciicircum underscore grave"),
+        (0x7B, "braceleft bar braceright asciitilde"))
+       for i, name in enumerate(names.split())},
 }
 MODIFIERS = {
     "ctrl": 0xFFE3, "control": 0xFFE3, "shift": 0xFFE1,
     "alt": 0xFFE9, "super": 0xFFEB, "meta": 0xFFE7,
 }
 SHIFT = 0xFFE1
+# A plain click is held this long, as a hand's is: a touch interface's
+# press recognizer ignores one let go the moment it came.
+CLICK = 0.05
+# A key let go and at once pressed again is, to SDL on X11 (and Xwayland),
+# the server's auto-repeat: it drops the release, and the press is a repeat.
+# It goes by keycode, so `a` and `A` are the same key, and Shift is one too.
+AGAIN = 0.02
 
 KEY_PRESS, KEY_RELEASE, BUTTON_PRESS, BUTTON_RELEASE, MOTION = 2, 3, 4, 5, 6
 
@@ -121,6 +135,7 @@ class Display:
         self.xtest = self._extension(b"XTEST")
         self.xfixes = None
         self.keymap = self._keymap()
+        self.released = {}      # keycode: when it was let go
 
     # --- the wire -------------------------------------------------------------
 
@@ -215,6 +230,13 @@ class Display:
         return keymap
 
     def _fake(self, kind, detail, x=0, y=0):
+        if kind == KEY_PRESS:
+            wait = self.released.get(detail, 0) + AGAIN - time.monotonic()
+            if wait > 0:
+                self.sync()
+                time.sleep(wait)
+        elif kind == KEY_RELEASE:
+            self.released[detail] = time.monotonic()
         self._request(struct.pack("<BBHBBxxIIIIhhIHBB", self.xtest, 2, 9, kind, detail,
                                   0, self.root if kind == MOTION else 0, 0, 0,
                                   x, y, 0, 0, 0, 0))
@@ -297,6 +319,8 @@ class Display:
         self.move(x, y)
         for _ in range(count):
             self._fake(BUTTON_PRESS, button)
+            self.sync()
+            time.sleep(CLICK)
             self._fake(BUTTON_RELEASE, button)
         self.sync()
 
