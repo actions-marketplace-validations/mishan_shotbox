@@ -208,10 +208,11 @@ and why: `2127 of 3001 controls and blocks weren't wholly asked about: 2127 out
 of view or never clear of what's over them; stopped at the limit of 20 s`. No
 findings with such a note isn't a clean page. An iframe is one too (give
 `spots` the frame), and in Chromium a closed shadow root. `counts` has them all,
-`{ all, fine, found, unasked }`, those at `opacity: 0` too but none hidden
-otherwise, turned off or only for screen readers; `whole` is whether every spot
-was asked about. Where it isn't, an `ignore` with no use isn't a finding, and
-`sweep` neither calls a known fault gone nor drops it from the saved list.
+`{ all, fine, found, unasked }`, those at `opacity: 0` or `visibility: hidden`
+too but none hidden otherwise, turned off or only for screen readers. `whole` is
+whether every spot was asked about, `unasked` the selectors of those with one
+that wasn't, and `stopped` whether it came to its limit. Where not all was
+asked, an `ignore` with no use isn't a finding.
 
 **Who hears a press** on a block with a pointer cursor, React says by the
 element, and Chromium by its inspector, which isn't asked in a frame. It's a
@@ -219,7 +220,8 @@ note and not a finding where that can't be told: in Firefox and WebKit, or
 where something further up hears presses, or a closed shadow root is there.
 Words over a card's link are a finding too where the browser can't say, so in
 Firefox and WebKit accept those that do hear a press; and, if React drew them,
-where only the document or the window hears one, as what closes a menu does.
+where only the document or the window hears one, as what closes a menu does; the
+finding says so.
 
 200 controls on 100 cards take about 2 s.
 
@@ -268,7 +270,9 @@ measure, so one that grows is new. A page that answers with an error, goes
 to another address or whose `open` throws is always new (kind `page`), and
 while there is one `save` leaves the file as it was and nothing of that
 page is counted as gone. Without the file, and
-without `save`, it throws.
+without `save`, it throws. A known fault of `spots`' whose control wasn't asked
+about, or any in a sweep without `spots`, is in `kept` and not in `gone`; `save`
+keeps it and `text` names it. `whole` is whether all were asked about.
 
 `out` gets `report.txt`, `report.json` and `crops`, a picture of each fault
 no bigger than 480 by 320. `spots: true` looks for [those](#spots) too, with a

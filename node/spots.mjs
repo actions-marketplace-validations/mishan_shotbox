@@ -76,9 +76,9 @@ export async function spots (page, { ignore = [], scroll = true, limit = 20000 }
             }
         await page.evaluate(back, state);
         await hear(page);
-        const got = await page.evaluate(look, { ...options, tell: true }), { whole, ...counts } = got.more;
+        const got = await page.evaluate(look, { ...options, tell: true }), { counts, unasked } = got.more, whole = !unasked.length;
         /* An ignore may be for what wasn't asked. */
-        return { ...sorted(got, ignore, whole ? SPOTS : []), counts, whole };
+        return { ...sorted(got, ignore, whole ? SPOTS : []), counts, whole, unasked, stopped: Boolean(options.late) };
     }
     finally
     {

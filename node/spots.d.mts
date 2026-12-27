@@ -36,11 +36,17 @@ export interface Spots
     findings: SpotFinding[];
     /** What couldn't be told, such as a block whose press a script may hear. */
     notes: SpotFinding[];
-    /** Every control and block there was: `all` is the other three together.
-        `found` has a finding or a note of its own, accepted or not. */
+    /** The controls and blocks there were: `all` is the other three together.
+        `found` has a finding or a note of its own, accepted or not. Those at
+        `opacity: 0` or `visibility: hidden` are unasked; those hidden otherwise,
+        turned off or only for screen readers aren't counted. */
     counts: { all: number; fine: number; found: number; unasked: number };
     /** Whether every spot of all of them was asked about. */
     whole: boolean;
+    /** The selectors of those with a spot that wasn't. */
+    unasked: string[];
+    /** Whether it stopped at its limit, so there may be some it never saw. */
+    stopped: boolean;
 }
 
 /** What looks pressable but does nothing, is covered, or works something else. Presses nothing. */

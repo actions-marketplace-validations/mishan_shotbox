@@ -159,7 +159,7 @@ for (const [kind, cases] of Object.entries(PAGES))
             const told = engine === 'chromium' ? findings : [...findings, ...notes.filter((n) => n.kind !== 'unseen')];
             assert.deepEqual(brief(told), want.map((w) => `${kind} ${w}`).sort(), engine);
             assert.deepEqual(notes.filter((n) => n.kind === 'unseen').map((n) => n.detail.replace(/^\d+ of \d+/, 'N')), kind === 'covered'
-                ? ['N controls and blocks weren\'t wholly asked about: 1 not drawn, at opacity 0; 2 cut off, or under something open or moving; 1 never still'] : [], engine);
+                ? ['N controls and blocks weren\'t wholly asked about: 1 not drawn, by opacity or visibility; 2 cut off, or under something open or moving; 1 never still'] : [], engine);
             assert.deepEqual(await page.evaluate(() => [scrollX, scrollY, document.activeElement.id || document.activeElement.localName]),
                 [0, 0, kind === 'covered' ? 'bad4' : 'body'], engine);
         });
@@ -218,6 +218,10 @@ const SCROLLED = [
     ['under a drawer\'s backdrop', `<dialog>${card(STACK, 'bad1')}</dialog><div class="card">${'<button>Behind</button>'.repeat(3)}${LID}</div>`, ['dead #bad1']],
     ['cards that show once they are scrolled to', `<style>.late { opacity: 0 } .late.in { opacity: 1 }</style>${ROWS.repeat(20)}<div class="late">${card(STACK, 'bad1')}</div><p style="height:900px"></p>
         <script>new IntersectionObserver((all) => all.forEach((e) => e.isIntersecting && e.target.classList.add('in'))).observe(document.querySelector('.late'))</script>`, ['dead #bad1']],
+    ['the same, by visibility', `<style>.late { visibility: hidden } .late.in { visibility: visible }</style>${ROWS.repeat(20)}<div class="late">${card(STACK, 'bad1')}</div><p style="height:900px"></p>
+        <script>new IntersectionObserver((all) => all.forEach((e) => e.isIntersecting && e.target.classList.add('in'))).observe(document.querySelector('.late'))</script>`, ['dead #bad1']],
+    ['in view all along, but shown only by a scroll', `<p style="height:560px"></p><div id="late" style="visibility:hidden">${card(STACK, 'bad1')}</div><p style="height:2000px"></p>
+        <script>addEventListener('scroll', () => { if (scrollY !== 505) document.querySelector('#late').style.visibility = ''; })</script>`, ['dead #bad1']],
     ['under a message that goes', `<div style="position:relative"><button>Send</button><i id="lid" style="position:absolute;inset:0"></i></div><p style="height:2000px"></p><button>Foot</button>
         <script>addEventListener('scroll', () => scrollY > 700 && document.querySelector('#lid')?.remove())</script>`, []],
 ];
@@ -272,6 +276,7 @@ test('spots: each control and block is fine, found, or said not to have been ask
     const pages = [...Object.entries(PAGES).map(([kind, cases]) => [kind, cases.map(([, html]) => `<section>${html}</section>`).join('')]), ...SCROLLED,
         ['hidden as it scrolls', `<div id="bar">${card(STACK, 'bad1')}</div>${ROWS.repeat(40)}<script>addEventListener('scroll', () => { if (scrollY > 700) document.querySelector('#bar').style.display = 'none'; })</script>`],
         ['never shown', `<div style="opacity:0">${card(STACK, 'bad1')}</div>`],
+        ['hidden till scrolled to', `<div id="late" style="visibility:hidden">${card(STACK, 'bad1')}</div>${ROWS.repeat(40)}`],
         ['cut off by a panel', '<div style="height:20px;overflow:hidden"><button style="margin-top:40px">Go</button></div>']];
 
     for (const [what, html] of pages)
@@ -373,7 +378,11 @@ test('spots: with React, what hears a press, and what only looks as if it did', 
 test('spots: with React, a listener on the document is no excuse for what lies on a card', { skip: why }, async () =>
 {
     await on(`${card(STACK, 'bad1')}<script>document.addEventListener('click', () => {}); document.querySelector('.up').__reactProps$abc = {}</script>`, async (page) =>
-        assert.deepEqual(brief((await spots(page)).findings), ['dead #bad1']), { only: browsers.slice(0, 1) });
+    {
+        const { findings } = await spots(page);
+        assert.deepEqual(brief(findings), ['dead #bad1']);
+        assert.match(findings[0].detail, /; only the document hears presses here$/);
+    }, { only: browsers.slice(0, 1) });
 });
 
 test('spots: what is in a closed shadow root is a note', { skip: why }, async () =>
@@ -549,6 +558,7 @@ test('sweep: spots, by its own list and with a picture of the spot', { skip: why
         const { faults, text } = await sweep(context, pages, { ...all, spots: true });
         assert.deepEqual(faults.map((f) => `${f.kind} ${f.selector} ${f.pages}`), ['dead #bad1 a']);
         assert.match(text, /dead: "Rex": its link is stretched over/);
+        assert.match(text, /\nall controls and blocks were asked about at every spot; those hidden/);
         const red = await count(faults[0].crop);
         assert.ok(red > 80, `${red} red pixels`);
 
@@ -565,14 +575,47 @@ test('sweep: spots, by its own list and with a picture of the spot', { skip: why
         const saved = JSON.parse(await fs.readFile(known, 'utf8'));
         assert.equal(saved.length, 1);
         for (const options of [short, list])
-            assert.deepEqual((await sweep(context, pages, options)).gone, []);
+        {
+            const { gone, kept, text: said, whole } = await sweep(context, pages, options);
+            assert.deepEqual([gone, kept, whole], [[], saved, options.spots ? false : null]);
+            assert.ok(said.includes(`1 known kept, as they weren't asked about or can't be told now:\n  ${saved[0]}`));
+        }
         await sweep(context, pages, { ...short, save: true });
         assert.deepEqual(JSON.parse(await fs.readFile(known, 'utf8')), saved);
+        /* Nor what it stopped too soon to see at all. */
+        const unseen = ['a: spots dead #later p.up'];
+        await fs.writeFile(known, JSON.stringify(unseen));
+        assert.deepEqual((await sweep(context, pages, short)).kept, unseen);
+        await fs.writeFile(known, JSON.stringify(saved));
         assert.deepEqual((await sweep(context, pages, { ...short, ignore: [bio] })).faults, []);
         site['/a'] = `${low}<script>document.addEventListener('click', () => {})</script>`;
         assert.deepEqual((await sweep(context, pages, { ...list, spots: true })).gone, []);
         site['/a'] = site['/b'];
         assert.deepEqual((await sweep(context, pages, { ...list, spots: true })).gone, saved);
+        /* One control that's never in view keeps its own, not the page's others. */
+        const skip = '<a id="skip" href="#a" style="position:absolute;left:-900px">Skip</a>';
+        site['/a'] = skip + site['/b'];
+        const others = ['a: spots covered #skip #x', 'a: spots covered #skipped #x', 'a: spots covered #skip > b #x'];
+        await fs.writeFile(known, JSON.stringify([...saved, ...others]));
+        const some = await sweep(context, pages, { ...list, spots: true });
+        assert.deepEqual([some.gone, some.kept, some.whole], [[...saved, ...others.slice(1)], [others[0]], false]);
+        await sweep(context, pages, { ...list, spots: true, save: true });
+        site['/a'] = skip + low;
+        assert.deepEqual((await sweep(context, pages, { ...list, spots: true })).fresh.map((f) => f.kind), ['dead']);
+        site['/a'] = low;
+
+        /* What spots() alone finds covered isn't gone for a sweep without it; what layout() finds too is one fault, and is. */
+        const lid = (by) => `<div style="position:relative"><button id="bad1" style="width:300px;height:60px">Send</button><i style="position:absolute;left:${by}px;top:0;width:300px;height:60px"></i></div>`;
+        for (const [by, want] of [[230, { gone: 0, kept: 1 }], [0, { gone: 1, kept: 0 }]])
+        {
+            site['/a'] = lid(by);
+            const { faults: found, whole } = await sweep(context, pages, { ...list, spots: true, save: true });
+            assert.deepEqual([found.map((f) => `${f.kind} ${f.keys.length}`), whole], [['covered 1'], true]);
+            assert.match(found[0].detail, /such as/);
+            site['/a'] = site['/b'];
+            const { gone, kept } = await sweep(context, pages, list);
+            assert.deepEqual({ gone: gone.length, kept: kept.length }, want, `${by}`);
+        }
         site['/a'] = low;
 
         /* Two of one title each say their own. */

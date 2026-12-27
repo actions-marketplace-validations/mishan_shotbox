@@ -77,8 +77,13 @@ export interface Sweep
     fresh: Fault[];
     /** Those only in `known`, but for a page that couldn't be looked at. */
     gone: string[];
+    /** Those only in `known` that weren't asked about this time, or can't be
+        told now; `save` keeps them. */
+    kept: string[];
     /** What it can't tell. */
     notes: Fault[];
+    /** Whether spots() asked about every spot on every page; null without it. */
+    whole: boolean | null;
     views: number;
     ms: number;
     /** All this for a person: what's known is a number. */

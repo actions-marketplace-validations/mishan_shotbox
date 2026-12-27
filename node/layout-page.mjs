@@ -375,7 +375,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
     const live = (i) => !i.quiet && (!modal || under(i.el, modal));
 
     const text = runs.filter((t) => live(t.item));
-    const controls = items.filter((i) => live(i) && !i.mute && i.boxed && !i.hidden && !i.off && some(i.r)
+    const controls = items.filter((i) => live(i) && !i.mute && i.boxed && (instead || !i.hidden) && !i.off && some(i.r)
                                          && i.s.pointerEvents !== 'none' && is(i.el, CONTROLS));
     for (const c of controls)
     {
@@ -443,7 +443,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
     if (instead)
     {
         const more = instead({ CONTROLS, W, H, root, view, items, at, controls, live, css, pseudo, is, up, under,
-                               box, some, wide, high, holds, mid, inside, topAt, stackAt, works, passing, clears, wholeOf,
+                               box, some, wide, high, holds, mid, inside, topAt, stackAt, works, passing, clears, wholeOf, selector,
                                add: (...a) => add(...a), away: KINDLESS, name, label });
         return { found, used: [...used], more };
     }

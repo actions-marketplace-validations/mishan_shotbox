@@ -216,7 +216,7 @@ export async function sweep (context, pages, {
     /* A list that isn't there is a mistake, and not an empty one. */
     const before = new Set(known && !save ? JSON.parse(await fs.readFile(known, 'utf8')) : []);
     const old = known && save ? JSON.parse(await fs.readFile(known, 'utf8').catch((e) => { if (e.code === 'ENOENT') return '[]'; throw e; })) : [];
-    const start = Date.now(), views = [], faults = new Map(), unsure = new Map(), partial = new Set(), untold = new Set(), crops = new Map(), idle = new Map();
+    const start = Date.now(), views = [], faults = new Map(), unsure = new Map(), partial = new Map(), untold = new Set(), crops = new Map(), idle = new Map();
 
     if (out)
     {
@@ -238,9 +238,11 @@ export async function sweep (context, pages, {
         const hear = async (kinds, run) =>
         {
             const asked = mine.map((g, n) => ({ g, own: n >= ignore.length })).filter(({ g }) => kinds.includes(g.kind));
-            const { findings, notes, whole = true } = await run(asked.map(({ g }) => g));
-            if (!whole)
-                partial.add(view.page);
+            const { findings, notes, unasked = [], stopped } = await run(asked.map(({ g }) => g));
+            /* What only spots() finds is kept apart, as not each sweep has it look. */
+            const keyOf = (id) => `${view.page}: ${kinds === SPOTS ? 'spots ' : ''}${anyRow(id)}`;
+            for (const s of stopped ? [...unasked, ''] : unasked)
+                partial.set(view.page, (partial.get(view.page) ?? new Set()).add(s).add(anyRow(s)));
             const unused = new Set(findings.filter((f) => f.kind === 'ignore').map((f) => f.id));
             for (const { g, own } of asked)
             {
@@ -251,13 +253,13 @@ export async function sweep (context, pages, {
             for (const f of findings.filter((g) => g.kind !== 'ignore'))
             {
                 const same = `${anyRow(f.id)} ${f.name}`;
-                note(faults, view, f);
+                note(faults, view, f, keyOf(f.id));
                 if (out && f.box && !crops.has(same))
                     crops.set(same, await crop(page, f, path.join(out, 'crops', `${crops.size + 1}.png`)).catch(() => null));
             }
             for (const n of notes)
             {
-                const key = `${view.page}: ${anyRow(n.id)}`;
+                const key = keyOf(n.id);
                 untold.add(key);
                 /* Each says something of its own, such as how much wasn't asked. */
                 if (kinds === SPOTS || !/out of view/.test(n.detail))
@@ -313,9 +315,24 @@ export async function sweep (context, pages, {
        nor whether it's where an ignore or a group belongs. */
     const blind = each([...faults.values()].filter((f) => f.kind === 'page').flatMap((f) => f.views), (v) => v.page);
     const names = pages.map((p) => p.name);
-    /* Or what spots() didn't get to, or can't tell now. */
-    const unasked = (key) => untold.has(key) || about(key, names).some((n) => (partial.has(n) ? SPOTS : pressed ? [] : ['dead', 'stray'])
-        .includes(key.slice(n.length + 2).split(' ')[0]));
+    /* Found by layout() too, it's as layout() has it. */
+    for (const [key, f] of [...faults])
+    {
+        const [page] = about(key, names), plain = page && key.startsWith(`${page}: spots `) && `${page}: ${key.slice(page.length + 8)}`;
+        if (plain && faults.has(plain))
+        {
+            faults.set(plain, { ...f, key: plain, views: each([...f.views, ...faults.get(plain).views], (v) => v) });
+            faults.delete(key);
+        }
+    }
+    /* What spots() didn't ask about this time, or can't tell now. */
+    const unasked = (key) =>
+    {
+        const [page] = about(key, names), id = page && key.startsWith(`${page}: spots `) && key.slice(page.length + 8);
+        const by = id && id.slice(id.indexOf(' ') + 1);
+        /* `body > p' is asked about though `body > p > a' wasn't. */
+        return untold.has(key) || by && (!pressed || [...partial.get(page) ?? []].some((s) => !s || by === s || by.startsWith(`${s} `) && by[s.length + 1] !== '>'));
+    };
     const unknown = (key) => unasked(key) || blind.length && /^(ignore|group) /.test(key) || about(key, names).some((n) => blind.includes(n));
     for (const [key, { view, own, finding }] of [...idle].filter(([, i]) => i))
         if (own ? !blind.includes(view.page) : !blind.length)
@@ -334,23 +351,28 @@ export async function sweep (context, pages, {
     const wrong = merged(faults), notes = merged(unsure, (f) => ` ${f.detail}`);
     const list = [...wrong, ...differences(views, groups).map(({ views: v, ...f }) => ({ ...f, pages: each(v, (w) => w.page), where: where(v, views), crop: null }))];
     const keys = new Set(list.flatMap((f) => f.keys));
+    const kept = [...before, ...old].filter((k) => !keys.has(k) && unasked(k));
     /* A list made while a page was down would lose what's known of it. */
     if (known && save && !blind.length)
-        await fs.writeFile(known, `${JSON.stringify([...new Set([...keys, ...old.filter(unasked)])].sort(), null, 1)}\n`);
+        await fs.writeFile(known, `${JSON.stringify([...keys, ...kept].sort(), null, 1)}\n`);
     /* A page that couldn't be looked at is never an old story. */
     const fresh = list.filter((f) => f.kind === 'page' || !save && f.keys.some((k) => !before.has(k)));
     const gone = [...before].filter((k) => !keys.has(k) && !unknown(k));
 
+    /* Without spots(), nobody knows. */
+    const whole = pressed ? !partial.size && !blind.length : null;
     const ms = Date.now() - start;
     const lines = (f) => [`  ${f.kind}: ${f.name && `"${f.name}": `}${f.detail}`, `      ${f.pages.join(', ')}; ${f.where}`,
                           `      ${f.selector}`, ...f.crop ? [`      ${f.crop}`] : []];
     const text = [
         `${fresh.length} new, ${list.length - fresh.length} known, ${gone.length} gone; ${views.length} views of ${pages.length} pages in ${Math.round(ms / 1000)} s`,
         ...known && save ? [blind.length ? `${known} not saved: a page couldn't be looked at` : `saved in ${known}`] : [],
+        ...pressed ? [`${whole ? 'all' : 'not all'} controls and blocks were asked about at every spot; those hidden by more than opacity or visibility, turned off or only for screen readers aren't counted`] : [],
         ...fresh.flatMap(lines),
+        ...kept.length ? [`${kept.length} known kept, as they weren't asked about or can't be told now:`, ...kept.map((k) => `  ${k}`)] : [],
         ...notes.length ? [`${notes.length} it can't tell, which fail nothing:`, ...notes.flatMap(lines)] : [],
     ].join('\n');
-    const report = { faults: list, fresh, gone, notes, views: views.length, ms, text };
+    const report = { faults: list, fresh, gone, kept, notes, whole, views: views.length, ms, text };
 
     if (out)
     {

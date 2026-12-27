@@ -14,7 +14,7 @@
 
 export const judge = ({ state, scroll, tell, late }) => ({
     CONTROLS, W, H, root, view, items, at, controls, live, css, pseudo, is, up, under,
-    box, some, wide, high, holds, mid, inside, topAt, stackAt, works, passing, clears, wholeOf, add, away, name, label,
+    box, some, wide, high, holds, mid, inside, topAt, stackAt, works, passing, clears, wholeOf, selector, add, away, name, label,
 }) =>
 {
     const STEP = 12, MOST = 150;
@@ -80,7 +80,7 @@ export const judge = ({ state, scroll, tell, late }) => ({
     }
     for (const i of items)
     {
-        if (!i.boxed || !live(i) || i.hidden || i.off || !some(i.r) || i.s.pointerEvents === 'none' || i.el === root || i.el === document.body)
+        if (!i.boxed || !live(i) || i.off || !some(i.r) || i.s.pointerEvents === 'none' || i.el === root || i.el === document.body)
             continue;
         const points = i.s.cursor === 'pointer' && css(i.parent.el).cursor !== 'pointer';
         if ((points || hover && is(i.el, hover)) && !pressable(i.el))
@@ -89,7 +89,7 @@ export const judge = ({ state, scroll, tell, late }) => ({
     for (const a of areas)
     {
         const had = state.areas.get(a.i.el) ?? state.areas.set(a.i.el, {}).get(a.i.el);
-        a.kept = had[a.how] ??= { looks: 0, first: !state.begun, spots: a.rects.flatMap((r, n) =>
+        a.kept = had[a.how] ??= { looks: 0, first: !state.begun, selector: selector(a.i.el), spots: a.rects.flatMap((r, n) =>
         {
             const [across, down] = [wide(r), high(r)].map((s) => Math.min(MOST, Math.max(3, Math.round(s / STEP))));
             return Array.from({ length: across * down }, (_, k) => ({ n, x: (k % across + 0.5) / across, y: (Math.floor(k / across) + 0.5) / down }));
@@ -105,7 +105,7 @@ export const judge = ({ state, scroll, tell, late }) => ({
     const ask = ({ i, how, on }, [x, y]) =>
     {
         const { el } = i, none = { what: 'none' }, clip = how === 'card' ? on.flow : i.clip;
-        if (i.faded || i.roams)
+        if (i.faded || i.hidden || i.roams)
             return null;
         if (!inside(clip.hard, x, y))
             return none;
@@ -184,8 +184,8 @@ export const judge = ({ state, scroll, tell, late }) => ({
 
     /* Whether a press on `el' is heard: true if in `on', 'maybe' if further up or
        by what can't be looked into, false if nothing hears it, null if that
-       can't be known. React hears on its root, or a portal's, and keeps what
-       to do by the element. */
+       can't be known, 'document' if only that hears it, or the window. React
+       hears on its root, or a portal's, and keeps what to do by the element. */
     const has = (e, key) => Object.keys(e).find((k) => k.startsWith(key));
     const heard = window[Symbol.for('shotbox: heard')] ?? null;
     const own = (e) => (typeof e.onclick === 'function' || heard?.has(e)) && !has(e, '__reactContainer$') && !(e !== document && has(e, '_reactListening'));
@@ -202,7 +202,7 @@ export const judge = ({ state, scroll, tell, late }) => ({
         }
         /* On a page of React's such a one mostly closes a menu, and what's
            to do with an element is said by it. */
-        return own(document) || own(window) ? has(el, '__reactProps$') ? null : 'maybe' : heard ? false : null;
+        return own(document) || own(window) ? has(el, '__reactProps$') ? 'document' : 'maybe' : heard ? false : null;
     };
     /* All that lies over it by its position, or by itself. */
     const layer = (by, el) =>
@@ -238,11 +238,11 @@ export const judge = ({ state, scroll, tell, late }) => ({
             const sure = how === 'card' ? heeds !== 'maybe' : heeds === false;
             const over = to ?? (what === 'covered' ? wholeOf(by, el) : how === 'block' && under(by, el) ? null : layer(by, el));
             const key = [what, sure, over && items.indexOf(at.get(over))].join();
-            sets.set(key, [...sets.get(key) ?? [], { s, what, over, sure }]);
+            sets.set(key, [...sets.get(key) ?? [], { s, what, over, sure, heeds }]);
         }
         for (const set of sets.values())
         {
-            const [{ what, over, sure }] = set, half = set.length > most / 2;
+            const [{ what, over, sure, heeds }] = set, half = set.length > most / 2;
             /* Two that share an edge are layout()'s overlap; a row that only
                lights up under the pointer may be nothing to press. */
             if (set.length < LEAST || what === 'shared' && !half || how === 'block' && !points && (half || partial(a)))
@@ -260,19 +260,21 @@ export const judge = ({ state, scroll, tell, late }) => ({
                 covered: `${part} of it is under ${label(over ?? el)}, which takes the press, ${where}`,
             }[what] ?? `a press on ${part} of it works ${name(over) ? `"${name(over)}"` : `${label(over)}, which has no name, at ${corner(over)}`} instead, ${where}`;
             told.add(a.kept);
-            add(what === 'shared' ? 'covered' : what, el, near, sure ? words : `${words}, unless something that can't be seen from here hears it`,
+            add(what === 'shared' ? 'covered' : what, el, near, sure ? `${words}${heeds === 'document' ? '; only the document hears presses here' : ''}` : `${words}, unless something that can't be seen from here hears it`,
                 { by: over, spot, unsure: !sure });
         }
     }
     /* Each that there ever was is one of three: fine, found, or not asked, and
        why. Only what was asked at every spot, and was there to press, is fine. */
-    const now = new Map(areas.map((a) => [a.kept, a.i])), why = new Map(), counts = { all: 0, fine: 0, found: 0, unasked: 0 };
+    const now = new Map(areas.map((a) => [a.kept, a.i])), why = new Map(), counts = { all: 0, fine: 0, found: 0, unasked: 0 }, unasked = new Set();
     let partly = 0;
     for (const [el, had] of state.areas)
         for (const kept of Object.values(had))
         {
             const i = now.get(kept), whole = !unsettled.has(kept) && kept.spots.every((s) => s.got && (i || !wrong(s)));
             counts.all++;
+            if (!whole)
+                unasked.add(kept.selector);
             if (told.has(kept))
             {
                 counts.found++;
@@ -282,9 +284,10 @@ export const judge = ({ state, scroll, tell, late }) => ({
                 counts.fine++;
             else
             {
-                const reason = !el.isConnected ? 'gone as it scrolled' : !i ? 'hidden as it scrolled' : i.roams ? 'never still' : i.faded ? 'not drawn, at opacity 0'
+                const reason = !el.isConnected ? 'gone as it scrolled' : !i ? 'hidden as it scrolled' : i.roams ? 'never still' : i.faded || i.hidden ? 'not drawn, by opacity or visibility'
                     : whole ? 'cut off, or under something open or moving' : 'out of view or never clear of what\'s over them';
                 counts.unasked++;
+                unasked.add(kept.selector);
                 why.set(reason, (why.get(reason) ?? 0) + 1);
             }
         }
@@ -294,5 +297,5 @@ export const judge = ({ state, scroll, tell, late }) => ({
                state.grew && 'the page grew as it scrolled, and wasn\'t followed', late && `stopped at the limit of ${late / 1000} s`].filter(Boolean).join('; '), { unsure: true });
     for (const i of items.filter((p) => live(p) && some(p.r) && heard?.get(p.el) === 'closed'))
         add(away, i.el, i.r, 'a closed shadow root, not looked into', { unsure: true });
-    return { ...counts, whole: !counts.unasked && !partly };
+    return { counts, unasked: [...unasked] };
 };
