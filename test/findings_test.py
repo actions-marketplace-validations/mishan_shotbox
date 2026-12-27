@@ -5,9 +5,13 @@ import json
 import subprocess
 import sys
 import tempfile
-import tomllib
 from html import escape
 from pathlib import Path
+
+if sys.version_info < (3, 11):
+    print("skip  findings, which need Python 3.11")
+    sys.exit(0)
+import tomllib  # noqa: E402
 
 HERE = Path(__file__).resolve()
 SB = str(HERE.parent.parent / "bin/shotbox")
@@ -41,6 +45,7 @@ with tempfile.TemporaryDirectory(prefix="findings-") as tmp:
     (here / "pay.png").write_bytes(PNG)
     (here / "text.png").write_text("not a picture")
     (here / "way-out.png").symlink_to(tmp / "secret.png")
+    (here / "loop.png").symlink_to("loop.png")
 
     def make(text, out="out"):
         (here / "f.toml").write_text(text)
@@ -63,6 +68,7 @@ with tempfile.TemporaryDirectory(prefix="findings-") as tmp:
             TOP + shows("way-out.png"): "leads out of the file's folder",
             TOP + shows("text.png"): "isn't a png inside",
             TOP + shows("none.png"): "No such file",
+            TOP + shows("loop.png"): "finding 1: picture 1: 'loop.png' ",
             TOP + finding(pictures='[{ file = "pay.png" }]'): "picture 1: it needs shows"}.items():
         ran = make(text)
         check(f"refused, with nothing written: {why}",

@@ -69,8 +69,8 @@ def picture(folder, name):
         if folder.resolve() not in real.parents:
             raise ValueError("leads out of the file's folder")
         data = real.read_bytes()
-    except OSError as e:
-        raise ValueError(e.strerror) from None
+    except (OSError, RuntimeError) as e:    # a loop of links is the second, before Python 3.13
+        raise ValueError(getattr(e, "strerror", None) or "can't be followed") from None
     if not re.match(KINDS[kind], data, re.S):
         raise ValueError(f"isn't a {kind[1:]} inside")
     return data
