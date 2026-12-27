@@ -8,6 +8,7 @@ import http.server
 import io
 import json
 import os
+import select
 import socket
 import subprocess
 import sys
@@ -59,8 +60,8 @@ class Page(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def served():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+def served(kind=Page):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), kind)
     server.asked = []
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -172,30 +173,39 @@ def page_listens(page):
     return any("a fault" in said for said in page.errors()[0])
 
 
+HEADLESS = {"chrome": {"browserName": "chrome", "goog:chromeOptions": {"args": ["--headless=new"]}},
+            "firefox": {"browserName": "firefox", "moz:firefoxOptions": {"args": ["-headless"]}}}
+
+
 @contextlib.contextmanager
-def unsealed(name, driver, folder):
-    """A browser of this machine's that has all its network, without a window."""
+def running(driver, folder):
+    """The address of a driver whose browsers have all this machine's network."""
     folder.mkdir()
-    with socket.create_server(("127.0.0.1", 0)) as one, socket.create_server(("127.0.0.1", 0)) as two:
+    with targets.unasked() as one, socket.create_server(("127.0.0.1", 0)) as two:
         port, told = one.getsockname()[1], two.getsockname()[1]
-    args, asked = browser.DRIVERS[Path(driver).name]
-    asked = asked | {"chrome": {"goog:chromeOptions": {"args": ["--headless=new"]}}, "firefox": {"moz:firefoxOptions": {"args": ["-headless"]}}}[name]
+    args, _ = browser.DRIVERS[Path(driver).name]
     proc = subprocess.Popen([driver, *(a.format(port=port, socket=told) for a in args)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             env={**os.environ, "TMPDIR": str(folder), "DBUS_SESSION_BUS_ADDRESS": "disabled:"}, start_new_session=True)
+    url = f"http://127.0.0.1:{port}"
     try:
-        with walk.guarded({}) as guard:
-            url = f"http://127.0.0.1:{port}"
-            for _ in range(50):
-                with contextlib.suppress(webdriver.Silent):
-                    webdriver.ask(url + "/status")
-                    break
-                time.sleep(.1)
-            page = webdriver.Browser(url, asked, None, guard)
-            yield page
-            page.quit()
+        for _ in range(50):
+            with contextlib.suppress(webdriver.Silent):
+                webdriver.ask(url + "/status")
+                break
+            time.sleep(.1)
+        yield url
     finally:
         proc.kill()
         proc.wait()
+
+
+@contextlib.contextmanager
+def unsealed(name, driver, folder):
+    """A page in one of those, without a window."""
+    with running(driver, folder) as url, walk.guarded({}) as guard:
+        page = webdriver.Browser(url, HEADLESS[name], None, guard)
+        yield page
+        page.quit()
 
 
 def from_outside(tmp, name, here):
@@ -228,6 +238,103 @@ def from_outside(tmp, name, here):
         finally:
             targets.main(["down", got["lease"]])
         ran.unlink(missing_ok=True)
+
+
+class Proxy(Page):
+    def do_CONNECT(self):
+        self.server.asked.append(self.path)
+        self.send_error(502)
+
+
+def by_proxy(tmp, name, conf):
+    """One that isn't sealed goes by the proxy, to localhost too."""
+    theirs, proxy = tmp / f"{name}-theirs.toml", served(Proxy)
+    with running(conf["driver"], tmp / f"{name}-proxied") as url:
+        theirs.write_text(f'[theirs]\nkind = "webdriver"\nurl = "{url}"\ncapabilities = {in_toml(HEADLESS[name])}\n')
+        with shotbox.lent("theirs", config=theirs, proxy=proxy.server_port, seconds=120) as page:
+            page.go("http://localhost:18099/x", 30)
+            check(page.title() == "Here" and "http://localhost:18099/x" in proxy.asked, f"{name}: localhost is asked for by the proxy")
+            page.run("""fetch('http://canary.invalid/').catch(() => 0); fetch('https://canary.invalid/').catch(() => 0);
+                new WebSocket('ws://localhost:18098/'); return true;""")
+            want = {"http://canary.invalid/", "canary.invalid:443", "localhost:18098"}
+            end = time.monotonic() + 20
+            while not want <= {*proxy.asked} and time.monotonic() < end:
+                time.sleep(.1)
+            check(want <= {*proxy.asked}, f"{name}: and all else {want - {*proxy.asked}}")
+            check(not (got := past_it(page)), f"{name}: and nothing goes past it for WebRTC or WebTransport {got}")
+        said = ""
+        try:
+            with shotbox.lent("theirs", config=theirs, proxy=proxy.server_port, capabilities={"goog:chromeOptions": {"args": ["--proxy-bypass-list=*"]}}):
+                pass
+        except SessionError as e:
+            said = str(e)
+        check("--proxy-bypass-list" in said and "theirs" in said, f"{name}: a script's capabilities can't undo it {said}")
+        check(json.loads(target("list", "--json", "--config", theirs)[1])[0]["why_not"] is None, f"{name}: which is told before it's lent")
+
+
+def past_it(page):
+    """What reaches a UDP port and a TCP port of this machine that a page asks of as WebRTC and WebTransport do."""
+    came = []
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp, socket.create_server(("", 0)) as tcp, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as to:
+        udp.bind(("", 0))
+        to.connect(("192.0.2.1", 9))    # sends nothing, and says which address is this machine's: Firefox leaves loopback out
+        page.run("""const [hosts, udp, tcp] = arguments, us = { username: 'a', credential: 'b' };
+            window.kept = hosts.flatMap((h) => [{ urls: `stun:${h}:${udp}` }, { urls: `turn:${h}:${udp}`, ...us }, { urls: `turn:${h}:${tcp}?transport=tcp`, ...us }]).map((server) => {
+                const c = new RTCPeerConnection({ iceServers: [server] });
+                c.createDataChannel('x');
+                c.createOffer().then((offer) => c.setLocalDescription(offer));
+                return c;
+            });
+            for (const h of hosts) {
+                const t = new WebTransport(`https://${h}:${udp}/`);
+                t.ready.catch(() => 0); t.closed.catch(() => 0);
+            }
+            return true;""", ["127.0.0.1", to.getsockname()[0]], udp.getsockname()[1], tcp.getsockname()[1])
+        end = time.monotonic() + 7
+        while time.monotonic() < end:
+            for s in select.select([udp, tcp], [], [], .5)[0]:
+                came.append("UDP" if s is udp else "TCP")
+                s.recv(2000) if s is udp else s.accept()[0].close()
+    return sorted({*came})
+
+
+def unproxied(tmp):
+    """One that can't be kept to a proxy isn't lent with one."""
+    config = tmp / "unproxied.toml"
+    tables = {"unnamed": ("webdriver", {}, "missing"), "safari": ("webdriver", {"browserName": "safari"}, "'safari'"),
+              "own": ("webdriver", {"browserName": "firefox", "proxy": {"proxyType": "direct"}}, "have proxy"),
+              "args": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"args": ["--no-proxy-server"]}}, "--no-proxy-server"),
+              "pref": ("webdriver", {"browserName": "firefox", "moz:firefoxOptions": {"prefs": {"network.proxy.type": 0}}}, "network.proxy.type"),
+              "attached": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"debuggerAddress": "localhost:1"}}, "debuggerAddress"),
+              "silent": ("command", None, '"proxy": 4003'), "heeds": ("command", 4003, None)}
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ready, bind_and_activate=False) as driver:
+        driver.socket.close()
+        driver.socket = targets.unasked()
+        threading.Thread(target=driver.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{driver.socket.getsockname()[1]}"
+
+        def table(name, kind, more):
+            if kind == "webdriver":
+                return f'[{name}]\nkind = "webdriver"\nurl = "{url}"\ncapabilities = {in_toml(more)}\n'
+            said = {"webdriver": url, "capabilities": {"browserName": "firefox"}} | ({"proxy": more} if more else {})
+            run = ["sh", "-c", f"echo '{json.dumps(said)}'; exec sleep 60"]
+            return f'[{name}]\nkind = "command"\nrun = {json.dumps(run)}\n'
+        config.write_text("".join(table(name, kind, more) for name, (kind, more, _) in tables.items()))
+        for name, (_, _, want) in tables.items():
+            for proxy in (4003, None):
+                code, out, err = target("up", name, "--config", config, *(["--proxy", proxy] if proxy else []), "--for", "60s")
+                ok = code == 0 if not (proxy and want) else code != 0 and want in err
+                ok = ok and ("WebRTC" in err) == (name == "heeds" and proxy is not None)
+                check(ok, f"{name}, {'with' if proxy else 'without'} a proxy: {code} {err.strip()[:200]}")
+                target("down", "--all")
+        driver.shutdown()
+
+
+class Ready(Page):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"value": {"ready": true}}')
 
 
 def listed(tmp):
@@ -312,6 +419,7 @@ def main(tmp):
     told(tmp)
     of_a_file(tmp)
     listed(tmp)
+    unproxied(tmp)
     if why := browser.Local({"driver": "true"}).lacks():
         print(f"skip  a browser's leases: {why}")
         return
@@ -322,6 +430,7 @@ def main(tmp):
         from_outside(tmp, name, here)
         asked_for_both(tmp, name, conf)
         shut_twice(tmp, name)
+        by_proxy(tmp, name, conf)
     ended_by_another(tmp, next(iter(here)))
     for name, why in lacks.items():
         print(f"skip  {name}: {why}")

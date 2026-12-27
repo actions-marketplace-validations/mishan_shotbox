@@ -5,16 +5,17 @@ import sys
 
 from . import leftover, targets
 from .session import SessionError
-from .webdriver import Browser, Refused, Silent, merged
+from .webdriver import Browser, Refused, Silent, around, merged
 
 
 @contextlib.contextmanager
-def lent(name, ports=(), *, config=None, capabilities=None, seconds=1800):
+def lent(name, ports=(), *, config=None, proxy=None, capabilities=None, seconds=1800):
     """The browser of the target `name`, that reaches these ports of ours, for
     so long at most; asked for `capabilities` besides its config's. It, and
     all it started, ends with the block."""
-    got = targets.take(name, "--for", f"{seconds}s", *(w for p in ports for w in ("--port", str(p))),
-                       *(["--config", str(config)] if config else []))
+    if proxy and (it := around(capabilities or {})):
+        raise SessionError(f"these capabilities would keep {name} from the proxy: {it}")
+    got = targets.take(name, "--for", f"{seconds}s", *targets.reach(ports, config, proxy))
     guard, left = None, []
     try:
         guard = leftover.Guard()

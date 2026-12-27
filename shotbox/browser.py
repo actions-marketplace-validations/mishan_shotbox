@@ -11,7 +11,7 @@ from pathlib import Path
 from .android import until
 from .session import NEEDS, Session, SessionError
 from .targets import no_nft, unasked
-from .webdriver import Refused, Silent, ask
+from .webdriver import Refused, Silent, ask, proxied
 
 # What each driver is told, by its name, and asked for unless the config says else.
 DRIVERS = {
@@ -117,7 +117,7 @@ class Local:
             until(ready, Path(self.driver).name, 30)
         except Ended as e:
             raise SessionError(str(e)) from None
-        return {"webdriver": url, "capabilities": self.capabilities, "window": self.window}
+        return {"webdriver": url, "capabilities": proxied(self.capabilities, lease.asked["proxy"], True), "window": self.window}
 
     def stop(self):
         if self.session:

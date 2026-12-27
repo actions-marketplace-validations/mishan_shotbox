@@ -185,6 +185,8 @@ class Android:
         return proc
 
     def start(self, lease):
+        if lease.asked["internet"] and lease.asked["proxy"]:
+            raise SessionError("--internet is a proxy of its own: a phone has one of the two")
         made = json.dumps([PREPARED, self.image, self.ram_mb, self.cores])
         url = f"http://127.0.0.1:{lease.expose(DRIVER)}"
         if not lease.base_is(made):
@@ -205,6 +207,8 @@ class Android:
         self.set_clock(lease)
         for port in lease.asked["ports"]:
             self.adb(lease, "reverse", f"tcp:{port}", f"tcp:{lease.forward(port)}")
+        if port := lease.asked["proxy"]:
+            self.shell(lease, f"settings put global http_proxy localhost:{port}")
         if lease.asked["internet"]:
             from .targets import web
             port = self.adb(lease, "reverse", "tcp:0", f"tcp:{lease.let_in(web)}").decode()

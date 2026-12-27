@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -264,6 +265,33 @@ def main():
     for host in ("localhost", here):
         check("502 Not on" in via(f"http://{host}:{other}/"),
               f"--internet doesn't reach {'the LAN' if host == here else 'the host'}")
+    sb("down", got["lease"])
+
+    asked = []
+
+    class Proxy(Page):
+        def do_CONNECT(self):
+            asked.append(self.path)
+            self.send_error(502)
+
+        def do_GET(self):
+            asked.append(self.path)
+            super().do_GET()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    r = sb("up", NAME, "--internet", "--proxy", str(server.server_port))
+    check(r.returncode and "one of the two" in r.stderr, f"--internet and --proxy aren't both had {r.stderr}")
+    got, sh = up("--port", str(port), "--proxy", str(server.server_port))
+    s = "/session/" + ask(got, "POST", "/session", {"capabilities": {"alwaysMatch": got["capabilities"]}})["sessionId"]
+    ask(got, "POST", s + "/url", {"url": "http://canary.invalid/x"})
+    check(ask(got, "GET", s + "/title") == "served" and "http://canary.invalid/x" in asked, f"its browser goes by the proxy {asked}")
+    try:
+        ask(got, "POST", s + "/url", {"url": "https://canary.invalid/"})
+    except urllib.error.HTTPError:
+        pass
+    check("canary.invalid:443" in asked, f"for https too {asked}")
+    ask(got, "POST", s + "/url", {"url": f"http://localhost:{port}/"})
+    check(ask(got, "GET", s + "/title") == "served" and not any(str(port) in a for a in asked), "and to the port it was lent directly")
     sb("down", got["lease"])
 
     slow(port)

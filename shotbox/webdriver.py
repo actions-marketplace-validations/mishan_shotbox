@@ -133,7 +133,44 @@ class Running:
     def start(self, lease):
         if lease.asked["ports"] and urlsplit(self.url).hostname not in LOOPBACK:
             raise SessionError("it's another machine, where localhost isn't this one")
-        return {"webdriver": self.url, "capabilities": self.capabilities, "window": self.window}
+        return {"webdriver": self.url, "capabilities": proxied(self.capabilities, lease.asked["proxy"], False), "window": self.window}
+
+
+CHROMES = {"chrome": "goog:chromeOptions", "chromium": "goog:chromeOptions", "microsoftedge": "ms:edgeOptions", "msedge": "ms:edgeOptions"}
+FIREFOX = "moz:firefoxOptions"
+AROUND = ("--proxy-", "--no-proxy-server", "--webrtc-ip-handling-policy", "network.proxy.", "webrtc.", "media.peerconnection.ice.")
+
+
+def around(capabilities):
+    """What in these would keep a browser from the proxy it's given, or None."""
+    if "proxy" in capabilities:
+        return "proxy"
+    for options in (v for v in capabilities.values() if isinstance(v, dict)):
+        for name in [n for n in ("debuggerAddress", "androidPackage") if n in options] + [*options.get("args", []), *options.get("prefs", {})]:
+            if name in ("debuggerAddress", "androidPackage") or str(name).startswith(AROUND):
+                return name
+    return None
+
+
+def proxied(capabilities, port, sealed):
+    """The same, for a browser that goes by the proxy on our `port`, if there's
+    one. One that isn't sealed is told to go to localhost by it too, and to
+    send nothing past it for WebRTC, which browsers do unless they're told."""
+    if not port:
+        return capabilities
+    if it := around(capabilities):
+        raise SessionError(f"it can't be given a proxy: its capabilities have {it}")
+    at = f"127.0.0.1:{port}"
+    asked = capabilities | {"proxy": {"proxyType": "manual", "httpProxy": at, "sslProxy": at}}
+    if sealed:
+        return asked
+    name = str(capabilities.get("browserName") or "").lower()
+    if name in CHROMES:
+        return merged(asked, {CHROMES[name]: {"args": ["--proxy-bypass-list=<-loopback>"], "prefs": {"webrtc.ip_handling_policy": "disable_non_proxied_udp"}}})
+    if name == "firefox":
+        return merged(asked, {FIREFOX: {"prefs": {"network.proxy.allow_hijacking_localhost": True, "media.peerconnection.ice.proxy_only": True}}})
+    raise SessionError("it can't be kept to a proxy: only Chrome, Edge and Firefox can, and its capabilities' browserName is "
+                       + (repr(capabilities["browserName"]) if name else "missing"))
 
 
 def merged(ours, more):

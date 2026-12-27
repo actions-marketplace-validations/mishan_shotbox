@@ -126,6 +126,18 @@ line above its tables, `use = ["phone"]`, adds those of your own config.
 (null if it could start now) and `sealed`, whether its browser reaches only what
 it's lent.
 
+`up --proxy PORT` has the browser go by an HTTP proxy of yours on this machine,
+or fails:
+
+| | |
+| --- | --- |
+| `webdriver` | its driver is told to by `capabilities`, so they have to name Chrome, Edge or Firefox, and have no proxy settings of their own. It goes to `localhost` by the proxy too, and may send nothing past it for WebRTC. Tried with Chrome 159 and Firefox 162, not with Edge |
+| `command` | `run` is given the port in `SHOTBOX_PROXY`, and has to say `"proxy": PORT` in its first line. That's its word, which nothing checks, as `up` and a walk's page say: a Chrome still sends WebRTC's UDP past a proxy unless its `webrtc.ip_handling_policy` is `disable_non_proxied_udp` |
+| `browser`, `android` | the proxy is set, but they go to the ports they're lent directly. Those and the proxy are all they reach |
+
+It's the browser that is kept to the proxy, not its driver, nor what a page has
+another program on this machine do.
+
 ## From Python
 
 ```python
@@ -137,8 +149,8 @@ with shotbox.lent("chrome", ports=[8000], seconds=300) as browser:
 ```
 
 The lease, and all it started, ends with the block, or after `seconds` (1800).
-`config` is a file of targets, and `capabilities` are added to the
-target's, their lists and tables too. It raises `shotbox.Refused` where the driver says no, and
+`config` is a file of targets, `proxy` is as `up`'s, and `capabilities` are
+added to the target's, their lists and tables too. It raises `shotbox.Refused` where the driver says no, and
 `shotbox.Silent` where nothing answers. `shotbox.on_the_internet(address)` is
 whether an IP address is there, and not this machine's or of a network it's on.
 

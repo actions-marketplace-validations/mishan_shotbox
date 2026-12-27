@@ -525,12 +525,17 @@ def keep(lease):
             stop()
 
 
+def by_its_word(name, conf, proxy):
+    """What isn't known of a target that's to go by a proxy, as notes."""
+    return [f"That {name}'s browser goes by the proxy is its program's word: Chrome can still send WebRTC past one."] if proxy and conf["kind"] == "command" else []
+
+
 def up(a):
     conf = config(a.config).get(a.name)
     if conf is None:
         raise SessionError(f"no target {a.name} in the config")
     kind = adapter(a.name, conf)
-    asked = {"config": conf, "ports": [*dict.fromkeys(a.port)], "internet": a.internet,
+    asked = {"config": conf, "ports": [*dict.fromkeys([*a.port, *([a.proxy] if a.proxy else [])])], "internet": a.internet, "proxy": a.proxy,
              "up": [os.getpid(), born(os.getpid())]}
     if a.owner:
         asked["owner"] = [a.owner, born(a.owner)]
@@ -589,12 +594,20 @@ def up(a):
         info = json.loads(row["info"])
         print(json.dumps({"lease": lease, "target": a.name, **info, "ports": [*dict.fromkeys(a.port)],
                           "actions": sorted(kind.actions)}), flush=True)
+        for note in by_its_word(a.name, conf, a.proxy):
+            print(note, file=sys.stderr)
         del asked["up"]
         db.execute("UPDATE leases SET asked = ? WHERE id = ?", (json.dumps(asked), lease))
     except BaseException:
         end(db, lease)
         raise
     return 0
+
+
+def reach(ports, config=None, proxy=None):
+    """The words that ask `up` for them."""
+    return [*(w for p in ports for w in ("--port", str(p))), *(["--config", str(config)] if config else []),
+            *(["--proxy", str(proxy)] if proxy else [])]
 
 
 def take(name, *options):
@@ -708,6 +721,8 @@ def main(argv):
                    help="the host's port N, as http://localhost:N there (repeatable)")
     q.add_argument("--for", type=seconds, default=1800, dest="seconds", metavar="TIME",
                    help="end it this long after asking: 90s, 30m, 2h (default 30m)")
+    q.add_argument("--proxy", type=tcp_port, metavar="N",
+                   help="have its browser go by the HTTP proxy on the host's port N, or fail")
     q.add_argument("--internet", action="store_true",
                    help="let it reach the web, though never the LAN")
     q.add_argument("--owner", type=int, metavar="PID",

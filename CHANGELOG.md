@@ -39,6 +39,11 @@
   be driven, and `target --config FILE` takes the targets from another file.
 - `shotbox.lent()` lends a script a target's browser, and `target list --json`
   is for programs.
+- `target up --proxy N` has a target's browser go by a proxy of yours, or fails.
+- `walk` takes `--config`, `--port`, `--proxy`; `--lacks`, by which a step with
+  `needs` isn't tried where they're lacking; and `--findings`, for its
+  page: a critical or major one makes it exit 1.
+- A broken step whose driver gives its reason on a second line tells that too.
 
 - `shotbox findings FILE.toml --out DIR` checks what testing found and
   makes one page of it; `--draft` starts the file from a walk's results.
