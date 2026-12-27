@@ -59,7 +59,8 @@ naming it.
 
 The first `up` boots the phone and keeps a snapshot, under
 `~/.local/state/shotbox/targets`, about 5 GB. Each lease resumes a copy,
-dropped at the end, so it takes that much disk again while it's on.
+dropped at the end, so it takes that much disk again while it's on. Its clock is
+set to this machine's.
 
 ## Its network
 
