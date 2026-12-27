@@ -383,7 +383,9 @@ def holds(value, had, text):
     page may set it out its own way, as (555) 12-34."""
     if any(c.isalnum() for c in text):      # else what it's made of is all there is to go by
         value, had, text = ("".join(c for c in s.casefold() if c.isalnum()) for s in (value, had, text))
-    return value == text or value in (had[:n] + text + had[n:] for n in range(len(had) + 1))
+    before, after = (len(os.path.commonprefix(pair)) for pair in ((had, value), (had[::-1], value[::-1])))
+    return value == text or len(value) == len(had) + len(text) and any(
+        value.startswith(text, n) for n in range(len(had) - after, before + 1))
 
 
 def is_place(at):

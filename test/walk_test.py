@@ -9,6 +9,7 @@ import contextlib
 import html
 import http.server
 import io
+import itertools
 import json
 import os
 import re
@@ -962,6 +963,15 @@ def secrets():
     check(not told, f"and with any whitespace in it {told}")
 
 
+def typed_into():
+    words = ["".join(w) for n in range(5) for w in itertools.product("ab", repeat=n)]
+    put = {(had, text): {text, *(had[:n] + text + had[n:] for n in range(len(had) + 1))} for had in words for text in words[1:7]}
+    wrong = [(v, *k) for k, right in put.items() for v in words if walk.holds(v, *k) != (v in right)]
+    check(not wrong, f"what was typed is found wherever it went in, and only there {wrong[:3]}")
+    long, start = "a" * 2 ** 20, time.monotonic()
+    check(walk.holds(long + "z", long, "z") and not walk.holds(long, long, "z") and time.monotonic() - start < 5, "a long text's end is found at once")
+
+
 def refused(b, driver):
     b.targets(one=driver)
     go = {"name": "x", "go": "/"}
@@ -1000,6 +1010,7 @@ def main():
         b = Bench(Path(tmp))
         fake = {"url": f"http://127.0.0.1:{serve(StandIn)}"}
         secrets()
+        typed_into()
         refused(b, fake)
         stand_in(b, fake)
         commands(b, fake)
