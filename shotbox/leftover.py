@@ -27,10 +27,12 @@ class Guard:
         self.awaited = False    # whether a browser may still be to come
 
     def close(self):
-        """All of it is gone when this returns."""
+        """End all of it, and say whether it's gone."""
         del os.environ[NAME]
         with contextlib.suppress(OSError):
             self.beside.communicate(b"" if self.awaited else b"up\n")
+        # The guard may itself have been killed.
+        return self.beside.wait() == 0 or end(self.word.encode(), START_S if self.awaited else 0)
 
 
 def processes():
@@ -62,7 +64,7 @@ def ours(word):
 
 
 def end(word, seconds):
-    """Kill them until none is left, and none came for so long."""
+    """Kill them until none is left, and none came for so long: whether that was so."""
     quiet = time.monotonic() + seconds
     last = quiet + END_S
     while (left := ours(word)) or time.monotonic() < quiet:
@@ -78,13 +80,13 @@ def end(word, seconds):
                     signal.pidfd_send_signal(handle, signal.SIGKILL)
             os.close(handle)
         if time.monotonic() > last:
-            return
+            return False
         time.sleep(0.05)
+    return True
 
 
 if __name__ == "__main__":
     for ignored in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
         signal.signal(ignored, signal.SIG_IGN)
     word, *said = sys.stdin.buffer.read().split(b"\n")
-    if word:
-        end(word, 0 if b"up" in said else START_S)
+    sys.exit(bool(word) and not end(word, 0 if b"up" in said else START_S))

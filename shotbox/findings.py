@@ -179,7 +179,7 @@ def draft(out):
         walked = json.loads((out / "results.json").read_text(encoding="utf-8"))
         columns, names = walked["targets"], walked["steps"]
         lines = ["# Save this in the walk's folder: pictures are found from the file's own.",
-                 f"title = {quoted(walked['walk'])}", f"date = {quoted(max(c['date'] for c in columns)[:10])}",
+                 f"title = {quoted(walked['walk'])}", f"date = {quoted(max([walked.get('date', '')] + [c.get('date', '') for c in columns])[:10])}",
                  'summary = ""']
         for n, name in enumerate(names):
             results = [(c["target"], c["results"][n]) for c in columns]
@@ -197,10 +197,14 @@ def draft(out):
                           f"steps = {listed(names[:n + 1])}"]
                 lines += [f"pictures = [{pictures}]"] if pictures else []
             # Told even where it broke elsewhere, or the page would claim more than was tried.
-            rest = [(t, r["result"]) for t, r in results if r["result"] != BROKEN and not (r["result"] == FLAWED and "fault" in r)]
+            rest = [(t, r["result"] + ", its page not looked over" * ("away" in r)) for t, r in results if r["result"] != BROKEN and not (r["result"] == FLAWED and "fault" in r)]
             for result in dict.fromkeys(result for _, result in rest):
                 lines += ["", "[[checked]]", f"what = {quoted(name)}",
                           f"on = {listed(t for t, r in rest if r == result)}", f"result = {quoted(result)}"]
+        for c in columns:
+            if "left" in c:
+                lines += ["", "[[checked]]", 'what = "The end of the walk"', f"on = {listed([c['target']])}",
+                          f"result = {quoted('may have left something running: ' + '; '.join(c['left']))}"]
     except OSError as e:
         raise SessionError(f"{out / 'results.json'}: {e.strerror}") from None
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):

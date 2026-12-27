@@ -45,7 +45,7 @@ A step has a name and does one or more of these, in this order:
 | `type`, `into` | types into the field with that name or selector |
 | `press` | presses a key, such as `Enter`, `Tab` or `ArrowDown` |
 | `act` | does one of the target's own actions, such as `["back"]`: see [targets.md](targets.md) |
-| `scroll` | turns the wheel in the middle of the page by so many pixels, up if below 0; it breaks if that moves nothing |
+| `scroll` | turns the wheel in the middle of the page by so many pixels, up if below 0; it breaks if nothing in the middle of the page moves that way |
 | `see` | waits for words on the page, or `{ css = "SELECTOR" }` |
 | `gone` | waits until they aren't there |
 | `after` | runs a command, again and again until it exits 0 or `within` is over |
@@ -59,7 +59,7 @@ And these say more about it:
 | `still` | what this CSS selector finds may not move on the screen, or go, during the step, or since a step that marked the same; what we scroll to press something, or a page opened again, doesn't count |
 | `full = true` | left out for a target given as `--short` instead of `--on` |
 | `only` | takes the step only on targets of these names, such as `["phone-*"]` |
-| `away = true` | the page isn't in front after the step, as when a phone shows its home screen, so its [checks](#checks) aren't made |
+| `away = true` | the page isn't in front after the step, as when a phone shows its home screen, so its [checks](#checks) aren't made; the report says of which steps |
 
 `{run}` in a step is a word of the target's own, new for each walk, for what
 must not be shared: an account's name, say. `before` and `after` are for what
@@ -191,15 +191,15 @@ left out by `--short` or `only`. It works only if every check of it was made and
 passed. After a broken one, or one the target can't do, the rest of that target's
 aren't tried, until a step with `apart = true`, which starts from its own `go`,
 works. A target that can't start has none tried. A walk that's interrupted makes
-its page all the same, and says which steps it cut short. If a target's lease
-doesn't end after its walk, the first sentence says so.
+its page all the same, and says which steps it cut short. If a target's lease,
+or anything the walk started, may go on after it, the first sentence says so.
 
 A target that would take no step, as each is `full` or `only` for others, is refused.
 
 `--out` is a new or empty folder. `index.html` in it needs no server or
 script, and `results.json` holds the same. The exit status is 0 if all
 works, 1 if anything is broken or has a problem, and 2 if anything wasn't tried
-or not all checked, a lease didn't end, or the walk itself is wrong.
+or not all checked, something may still run, or the walk itself is wrong.
 
 ## Secrets
 
