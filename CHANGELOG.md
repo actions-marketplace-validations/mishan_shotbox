@@ -100,6 +100,11 @@
   Each has a selector and a box, and what it couldn't tell is said. It
   changes nothing on the page. What's meant can be ignored by selector and
   kind, with a reason.
+- `spots(page)` in the Node package asks, spot by spot and pressing nothing,
+  what a press would reach, and returns what looks pressable but does
+  nothing, such as words lying over a card's stretched link, what's covered
+  and by how much, and where a press works another control. `sweep` does it
+  too with `spots: true`, and marks the spot in the picture (#408).
 - `sweep(context, pages)` in the Node package runs `layout` on each page at
   each width, theme and text size and says each fault once, with a small
   picture of it. It compares what should be the same from page to page, such

@@ -53,7 +53,9 @@ export const settle = (page) => within(page.evaluate(async (most) =>
 
     /* What a scroll or a load sets off starts with the next frame. */
     await Promise.race([late, new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))]);
-    const ends = document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity);
+    /* Paused, or going by the scroll, it ends when somebody makes it. */
+    const ends = document.getAnimations().filter((a) => a.playState === 'running' && a.playbackRate && a.timeline instanceof DocumentTimeline
+        && a.effect?.getTiming().iterations !== Infinity);
 
     await Promise.race([late, Promise.all([document.fonts.ready, ...ends.map((a) => a.finished.catch(() => {}))])]);
 }, STILL_MS));
