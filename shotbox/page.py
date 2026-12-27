@@ -16,7 +16,7 @@ a { color: var(--link) } a:focus-visible, .wide:focus-visible { outline: 3px sol
 .card { border: 2px solid var(--bad); border-radius: 10px; padding: 10px 12px } .card.off { border: 2px dashed var(--line) }
 img { display: block; max-width: 100%; border: 1px solid var(--line); margin-top: 8px } .card img { max-height: 420px } td img { max-height: 120px; max-width: 160px }
 .is { display: inline-block; padding: 1px 8px; border-radius: 6px; font-weight: 600; white-space: nowrap; border: 2px solid var(--good); color: var(--good) }
-.is.broken { border-color: var(--bad); background: var(--bad); color: var(--onfore) } .is.off { border: 2px dashed var(--fore); color: var(--fore) }
+.is.broken { border-color: var(--bad); background: var(--bad); color: var(--onfore) } .is.major { border-color: var(--bad); color: var(--bad) } .is.off { border: 2px dashed var(--fore); color: var(--fore) }
 .wide { overflow-x: auto } table { border-collapse: collapse; width: 100% }
 th, td { border: 1px solid var(--line); padding: 8px; text-align: left; vertical-align: top; min-width: 130px } thead th { background: var(--card) }
 """

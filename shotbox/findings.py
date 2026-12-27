@@ -11,7 +11,7 @@ from . import targets
 from .options import Parser
 from .page import STYLE, fresh, shell
 from .session import SessionError
-from .walk import BROKEN, NOT_TRIED, WORKS
+from .walk import BROKEN, FLAWED
 
 SEVERITIES = ("critical", "major", "minor")
 KINDS = {".png": rb"\x89PNG\r\n\x1a\n", ".jpg": rb"\xff\xd8\xff", ".webp": rb"RIFF.{4}WEBP"}
@@ -110,7 +110,7 @@ def read(path):
 
 MORE = """body { max-width: 46rem } h3 { margin-top: 28px } th, td { min-width: 0; padding: 6px }
 .pictures { display: flex; flex-wrap: wrap; gap: 12px; align-items: start } figure { margin: 0; flex: 0 1 auto; max-width: 14rem } figure img { max-height: 24rem; margin-top: 4px }
-li { margin: 4px 0 } .is.major { border-color: var(--bad); color: var(--bad) }
+li { margin: 4px 0 }
 @media print {
 :root { color-scheme: light; --back: #fff; --fore: #000; --soft: #333; --card: #fff; --line: #777; --link: #000; --bad: #a61b1b }
 h2, h3, .where { break-after: avoid } figure, tr { break-inside: avoid } figure { max-width: 5.5cm }
@@ -179,29 +179,32 @@ def draft(out):
         walked = json.loads((out / "results.json").read_text(encoding="utf-8"))
         columns, names = walked["targets"], walked["steps"]
         lines = ["# Save this in the walk's folder: pictures are found from the file's own.",
-                 f"title = {quoted(walked['walk'])}", f"date = {quoted(walked['date'][:10])}",
+                 f"title = {quoted(walked['walk'])}", f"date = {quoted(max([walked.get('date', '')] + [c.get('date', '') for c in columns])[:10])}",
                  'summary = ""']
         for n, name in enumerate(names):
             results = [(c["target"], c["results"][n]) for c in columns]
-            broke = [(t, r) for t, r in results if r["result"] == BROKEN]
+            broke = [(t, r) for t, r in results if r["result"] == BROKEN or "fault" in r]
             if broke:
                 # A comment can't hold control characters.
                 lines += ["", "[[finding]]"] + [
                     "# " + re.sub(r"[\x00-\x1f\x7f\ud800-\udfff]", " ", f"{t}: {r.get('why', '')}")
                     for t, r in broke]
                 pictures = ", ".join(
-                    f"{{ file = {quoted(r['picture'])}, shows = {quoted(f'{name}, on {t}: broken')} }}"
+                    f"{{ file = {quoted(r['picture'])}, shows = {quoted(f'{name}, on {t}: ' + r['result'])} }}"
                     for t, r in broke if "picture" in r)
                 lines += [f"title = {quoted(name)}", 'severity = ""',
                           f"on = {listed(t for t, _ in broke)}", 'seen = ""', 'expected = ""',
                           f"steps = {listed(names[:n + 1])}"]
                 lines += [f"pictures = [{pictures}]"] if pictures else []
             # Told even where it broke elsewhere, or the page would claim more than was tried.
-            for result in (WORKS, NOT_TRIED):
-                places = [t for t, r in results if r["result"] == result]
-                if places:
-                    lines += ["", "[[checked]]", f"what = {quoted(name)}",
-                              f"on = {listed(places)}", f"result = {quoted(result)}"]
+            rest = [(t, r["result"] + ", its page not looked over" * ("away" in r)) for t, r in results if r["result"] != BROKEN and not (r["result"] == FLAWED and "fault" in r)]
+            for result in dict.fromkeys(result for _, result in rest):
+                lines += ["", "[[checked]]", f"what = {quoted(name)}",
+                          f"on = {listed(t for t, r in rest if r == result)}", f"result = {quoted(result)}"]
+        for c in columns:
+            if "left" in c:
+                lines += ["", "[[checked]]", 'what = "The end of the walk"', f"on = {listed([c['target']])}",
+                          f"result = {quoted('may have left something running: ' + '; '.join(c['left']))}"]
     except OSError as e:
         raise SessionError(f"{out / 'results.json'}: {e.strerror}") from None
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):

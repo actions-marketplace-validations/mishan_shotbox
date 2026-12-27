@@ -43,7 +43,8 @@ shotbox findings --draft walk-out > walk-out/findings.toml
 ```
 
 prints a file to fill in from what [`shotbox walk`](walk.md) left: a finding
-for each step that broke, and a checked for where it works or wasn't tried.
+for each step that broke or in which a problem was first seen, and a checked for
+where it did anything else.
 It's refused until you've written the summary, and each finding's severity,
 what was seen and what was expected. Keep it in the walk's folder, where its
 pictures are.
