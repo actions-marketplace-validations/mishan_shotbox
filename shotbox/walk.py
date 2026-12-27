@@ -46,11 +46,11 @@ const seen = (e) => {
     const r = e.getBoundingClientRect();
     return r.width > 1 && r.height > 1 && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
 };
+const inside = (within) => within ? [...new Set(all(document).filter((e) => e.matches(within)).flatMap((r) => all(r)))] : all(document);
 """
 FIND = SCRIPT + r"""
 const [words, what, within] = arguments, found = [], off = [];
-const roots = within ? all(document).filter((e) => e.matches(within)) : [document];
-for (const e of new Set(roots.flatMap((r) => all(r)).filter((e) => e.matches(what)))) {
+for (const e of inside(within).filter((e) => e.matches(what))) {
     const button = e.matches('input[type=button], input[type=submit], input[type=reset]');
     const by = (e.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
         .map((id) => e.getRootNode().getElementById(id)?.textContent).join(' ');
@@ -174,7 +174,7 @@ return [...boxes].filter(Boolean);
 """
 # Those that can be seen, or all, as a box can be drawn by its label.
 CHOSEN = SCRIPT + r"""
-const found = all(document).filter((e) => e.matches(arguments[0])), shown = found.filter(seen);
+const found = inside(arguments[2]).filter((e) => e.matches(arguments[0])), shown = found.filter(seen);
 return arguments[1] || shown.length ? shown : found;
 """
 # Where each is on the screen, by what it links to or says, which a redraw
@@ -213,9 +213,6 @@ class Broken(Exception):
     pass
 
 
-GAP = r"(?:\s|\+|&nbsp;|\\[nrt]|%(?:20|0[9ad])|\\u00(?:20|0[9ad]))+"
-
-
 def any_way(c):
     """A character as it is, or escaped in JSON, Python, HTML or an address:
     each writer chooses which it escapes, and may choose others next time."""
@@ -226,15 +223,20 @@ def any_way(c):
     return f"(?:{'|'.join(map(re.escape, sorted(forms, key=len, reverse=True)))})"
 
 
+# Any whitespace for any other, as a page may fold it. All of it is below U+3001.
+GAP = rf"(?:{'|'.join(any_way(c) for c in map(chr, range(0x3001)) if c.isspace())}|\+|&nbsp;|\\v)+"
+
+
 class Secrets(dict):
     """The values by their names, and how each is kept out of what's told."""
 
-    def read(self, name):
+    def read(self, name, needed):
         # Out of the environment, as what we start would be given it too.
         value = self.get(name) or os.environ.pop(name, "")
-        if not value.strip():
+        if value.strip():
+            self[name] = value
+        elif needed:
             raise SessionError(f"the secret {name} isn't set")
-        self[name] = value
 
     def clean(self, value):
         if isinstance(value, dict):
@@ -492,7 +494,7 @@ def until(seconds, attempt):
 
 def the_one(browser, at, what, within=None):
     if isinstance(at, dict):
-        found, off, called = [e[ELEMENT] for e in browser.run(CHOSEN, at["css"], False)], 0, at["css"]
+        found, off, called = [e[ELEMENT] for e in browser.run(CHOSEN, at["css"], False, within)], 0, at["css"]
         names = [f"{len(found)} elements"]
     else:
         found, names, off = browser.run(FIND, at, what, within)
@@ -623,7 +625,7 @@ def opened(browser, url, within, ready):
 
 def look(browser, at, there, within):
     if isinstance(at, dict):
-        found, called = bool(browser.run(CHOSEN, at["css"], True)), at["css"]
+        found, called = bool(browser.run(CHOSEN, at["css"], True, None)), at["css"]
     else:
         found, called = " ".join(at.split()).lower() in browser.run(WORDS), f'"{at}"'
     if found != there:
@@ -844,7 +846,7 @@ def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow
                         broken = None
                     if result.pop("silent", False):
                         return rest(n, f"the browser was lost in step {n}")
-                if checks is not None and last:
+                if checks is not None and last and not steps[last - 1].get("away"):
                     the_rest(browser, checks, last, results[last - 1], told, secrets)
             finally:
                 with contextlib.suppress(Refused, Silent):
@@ -1026,7 +1028,7 @@ def run(a, secrets):
             raise SessionError(f"{name} would take no step of it")
     for step in steps:
         if isinstance(step.get("type"), dict):
-            secrets.read(step["type"]["secret"])
+            secrets.read(step["type"]["secret"], any(not left_out(step, name, name in shorts) for name in a.on))
     fresh(a.out)
     columns = [column(name, len(steps), "the walk was cut short before it", slow_ms=a.slow, looked_over=checks is not None) for name in a.on]
     with contextlib.suppress(KeyboardInterrupt, SystemExit):

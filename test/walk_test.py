@@ -321,8 +321,9 @@ def real(b, driver):
     rows = {"name": "Rows", "go": "/rows"}
     got = b.walk([rows, {"name": "Stay", "tap": "Stay", "see": "Done", "still": "li"},
                   {"name": "Shift", "tap": "Shift", "see": "Done", "still": "li"},
-                  {"name": "Scoped", "tap": "Go", "in": "section", "see": "In", "gone": "Done"}], "one")
-    check(got == (1, [[W, W, F, W]]) and "a moved by" in b.why(2), f"what should be still, and isn't {got} {b.why(2)}")
+                  {"name": "Scoped", "tap": "Go", "in": "section", "see": "In", "gone": "Done"},
+                  {"name": "By CSS", **rows, "tap": {"css": "button"}, "in": "section", "see": "In"}], "one")
+    check(got == (1, [[W, W, F, W, W]]) and "a moved by" in b.why(2), f"what should be still, and isn't {got} {b.why(2)}")
     got = b.walk([{**rows, "mark": "li"}, {"name": "Shift", "tap": "Shift", "see": {"css": "hr"}},
                   {"name": "Late", "tap": "Stay", "still": "li"}], "one")
     check(got == (1, [[W, W, F]]), f"a mark is where still counts from {got} {b.why(2)}")
@@ -348,6 +349,8 @@ def real(b, driver):
     got = b.walk([{"name": "x", "go": "/wide", "away": True}], "one", checks={})
     said = "and not where the page was away, in step 1"
     check(got == (0, [[W]]) and said in b.said and said in b.page and "wasn't looked over" in b.why(0), f"and that is said {got} {b.said}")
+    got = b.walk([FRONT, {"name": "x", "go": "/noisy", "away": True}], "one", checks={})
+    check(got == (0, [[W, W]]), f"nor at the end of the walk {got} {b.why(1)}")
 
     links = {"name": "x", "go": "/links", "mark": "a"}
     got = b.walk([links, {"name": "Far", "tap": "Far", "still": "a", "see": "Done"}], "one")
@@ -749,6 +752,11 @@ def commands(b, driver):
     runs = note.read_text().split()
     check(got == (0, [[W, W, L]] * 2) and len({*runs}) == 2 and "hunter2" not in runs,
           f"a command before, with a word of each target's own and no secret, and one after until it works {got} {runs}")
+    unset = {"name": "Unset", "type": {"secret": "UNSET_ONE"}, "into": "Password", "full": True}
+    got = b.walk([steps[0], unset], "one", short=["one"])
+    check(got == (0, [[W, L]]), f"a secret only a step left out needs may be unset {got} {b.said}")
+    got = b.walk([steps[0], unset], "one", "two", short=["one"])
+    check(got == (2, []) and "isn't set" in b.said, f"but not if any target takes that step {got}")
     got = b.walk([{"name": "x", "after": ["sh", "-c", "echo why >&2; exit 3"], "within": 1},
                   {"name": "y", "go": "/"}], "one")
     check(got == (1, [[B, N]]) and b.why(0).endswith(": why"), f"a command that fails breaks its step {got} {b.why(0)}")
@@ -928,6 +936,14 @@ def secrets():
                  "HTML by number": "".join(f"&#{ord(c)};" if not c.isalnum() and c != " " else c for c in secret)}
         told = {k: v for k, form in forms.items() if (v := known.clean(f"at x={form}.")) != "at x=[PW]."}
         check(not told, f"a secret is taken out in every form {told}")
+    told = {}
+    for space in filter(str.isspace, map(chr, range(sys.maxunicode + 1))):
+        secret = f"hunter{space}two"
+        for form in (secret, quote(secret), quote_plus(secret), json.dumps(secret)[1:-1], repr(secret)[1:-1],
+                     f"hunter&#{ord(space)};two", f"hunter&#x{ord(space):x};two"):
+            if (v := walk.Secrets(PW=secret).clean(f"at x={form}.")) != "at x=[PW].":
+                told[form] = v
+    check(not told, f"and with any whitespace in it {told}")
 
 
 def refused(b, driver):
