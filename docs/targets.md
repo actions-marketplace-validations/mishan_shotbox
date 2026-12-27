@@ -39,7 +39,7 @@ A browser that's already running, on this machine or another, is a target too:
 ```toml
 [desk]
 kind = "webdriver"
-url = "http://localhost:4444"       # its driver's
+url = "http://localhost:6697"       # its driver's
 capabilities = { browserName = "firefox" }
 window = [1280, 800]                # its size, if it can be set
 ```
@@ -47,6 +47,16 @@ window = [1280, 800]                # its size, if it can be set
 Its lease keeps others off it, but starts and seals nothing, so what follows
 about networks and actions isn't true of it. With another machine's address,
 `--port` fails, as `localhost` isn't this machine there.
+
+Chrome's and Edge's drivers start programs for any web page on `localhost`, in
+any browser of yours, that asks them. So have such a driver listen on a port
+that browsers don't let a page ask: 6566, 6665 to 6669, 6697 or 10080. On this
+machine a target on another is refused, a `command` target's too, unless its
+`capabilities` name another browser. It's by the port you give: a tunnel to
+another machine's driver needs one of these too. Current geckodrivers refuse
+pages themselves, and old ones don't: use a current one.
+
+Node's `fetch` doesn't ask these ports either; its `http` module does.
 
 A walk ends the Chrome, Edge or Firefox it had the driver start on this machine,
 even if the walk or the driver is killed. It knows it by a word it adds to the
@@ -70,7 +80,8 @@ act_s = 120                         # and act to end (default 120)
 ```
 
 `run` is given the ports to lend in `SHOTBOX_PORTS`. Its first line is a JSON
-object with `webdriver` and `capabilities`, once both work. It and all it
+object with `webdriver` and `capabilities`, once both work; Chrome's or Edge's
+driver has to be on one of the ports above. It and all it
 started are killed when the lease ends, and what an action leaves running when
 the action does. Nothing seals it.
 
@@ -115,7 +126,8 @@ in remains: a router may loop its own public address back, so the phone can
 reach what the router serves or forwards there on those two ports.
 
 Only your own programs can use the `webdriver` URL; other accounts' are cut
-off. The emulator, adb and chromedriver see no home folder, `/run/user` or
+off, and so is what a browser marks as a page's. It's on one of the ports
+above, so as many leases can be on as are free. The emulator, adb and chromedriver see no home folder, `/run/user` or
 `/tmp`, and write only to the lease's own files.
 
 ## Actions

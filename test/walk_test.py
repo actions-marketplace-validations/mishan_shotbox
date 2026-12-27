@@ -23,11 +23,11 @@ import threading
 import time
 from pathlib import Path
 from unittest import mock
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, urlsplit
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent.parent))
-from shotbox import leftover, walk, webdriver  # noqa: E402
+from shotbox import leftover, targets, walk, webdriver  # noqa: E402
 
 SB = str(HERE.parent.parent / "bin/shotbox")
 SECRET = 'hunter2 "<&> pass'
@@ -114,6 +114,7 @@ button.onpointerdown = (e) => {
 </script>"""
 REOPENED = """<script>onload = () => {
     document.open(); document.write('<a href=/>Reopened</a>'); document.close(); };</script>"""
+ASK = (HERE.parent / "fixtures/ask.html").read_bytes()
 SLIDE = (HERE.parent / "fixtures/slide.html").read_text()
 PAGES |= {"/slide": SLIDE, "/far": FAR, "/reopened": REOPENED}
 fails = checks = 0
@@ -157,8 +158,14 @@ class Quiet(http.server.BaseHTTPRequestHandler):
 
 
 class Site(Quiet):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(307)
+        self.send_header("Location", self.path.partition("?")[2])
+        self.end_headers()
+
     def do_GET(self):
-        self.reply(PAGES.get(self.path, "").encode())
+        self.reply(ASK if self.path.startswith("/ask?") else PAGES.get(self.path, "").encode())
 
 
 class StandIn(Quiet):
@@ -646,12 +653,12 @@ def of(folder):
 
 
 @contextlib.contextmanager
-def started(program, folder, *args):
+def started(program, folder, *args, unasked=False):
     """A driver, and its address. Its browsers are known by the folder, and
     without the session's bus Chrome can't leave the group that ends with us."""
     folder.mkdir(exist_ok=True)
     # Without IPv6, chromedriver doesn't say which port it chose.
-    with socket.create_server(("127.0.0.1", 0)) as free:
+    with targets.unasked() if unasked else socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
     proc = subprocess.Popen([program, f"--port={port}", *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
@@ -666,6 +673,75 @@ def started(program, folder, *args):
     finally:
         proc.kill()
         proc.wait()
+
+
+def heard(ports):
+    """What is asked at each of these ports, by its path, till it's closed."""
+    said, servers = {p: set() for p in ports}, []
+
+    def answer(conn, port):
+        with conn, contextlib.suppress(OSError):
+            conn.settimeout(5)
+            if first := conn.recv(999):
+                said[port].add(first.split(b" ")[1].decode() if first.count(b" ") > 1 else repr(first))
+            conn.sendall(b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+
+    def serve_(server):
+        with contextlib.suppress(OSError):
+            while True:
+                threading.Thread(target=answer, args=(server.accept()[0], server.getsockname()[1]), daemon=True).start()
+    for port in ports:
+        servers.append(socket.create_server(("127.0.0.1", port)))
+        threading.Thread(target=serve_, args=(servers[-1],), daemon=True).start()
+    return said, servers
+
+
+def by_a_page(b, program, name, url, capabilities):
+    """A page in this browser can't have a chromedriver of localhost start a
+    program, by any way it has to ask: on a port where it could, it's refused."""
+    b.targets(one={"url": url, "capabilities": capabilities})
+
+    def ask(on, wait, **what):
+        steps = [{"name": "Ask", "go": "/ask?" + quote(json.dumps(what)), "see": "Asked"}, {"name": "Wait", "after": ["sleep", str(wait)]}]
+        return b.walk(steps, on)
+    free = []
+    for port in webdriver.UNASKED:
+        with contextlib.suppress(OSError):
+            socket.create_server(("127.0.0.1", port)).close()
+            free.append(port)
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        other = s.getsockname()[1]
+    said, servers = heard([other, *free])
+    got = ask("one", 6, ports=[other, *free], body="{}")
+    for server in servers:
+        server.shutdown(socket.SHUT_RDWR)
+        server.close()
+    ways = {f"/{w}" for w in re.findall(r"^    (\w+): \(u\)", ASK.decode(), re.M)}
+    check(got[1] == [["works"] * 2] and len(ways) > 15 and said.pop(other) >= ways, f"{name}: a page asks a port in {len(ways)} ways {got} {b.why(0)}")
+    check(len(free) > 1 and not any(said.values()), f"{name}: and none reaches {free} {said}")
+
+    wrote, script = b.tmp / f"{name}-wrote", b.tmp / f"{name}.sh"
+    script.write_text(f"#!/bin/sh\ntouch {wrote}\n")
+    script.chmod(0o755)
+    body = json.dumps({"capabilities": {"alwaysMatch": {"goog:chromeOptions": {"binary": str(script)}}}})
+    chrome = {"browserName": "chrome"} | (capabilities if name == "chrome" else {})
+    with started(program, b.tmp / f"{name}-open", "--url-base=/word") as (_, at):
+        port = urlsplit(at).port
+        for path, only in (("word/session", ["fetch"]), ("word/session", ["form"]), ("session", ["socket"])):
+            ask("one", 3, ports=[port], body=body, at=path, only=only)
+            check(wrote.exists(), f"{name}: on any port, a page starts a program by {only[0]}")
+            wrote.unlink(missing_ok=True)
+        said = json.dumps({"webdriver": f"{at}/word", "capabilities": chrome})
+        b.targets(one={"kind": "webdriver", "url": f"{at}/word", "capabilities": chrome},
+                  two={"kind": "command", "run": ["sh", "-c", f"echo '{said}'; sleep 60"]})
+        for on in ("one", "two"):
+            got = ask(on, 3, ports=[port], body=body, at="session")
+            check(got == (2, [["not tried"] * 2]) and "6697" in b.why(0) and not wrote.exists(), f"{name}: so {on} isn't walked with its driver there {got} {b.why(0)}")
+    with started(program, b.tmp / f"{name}-shut", unasked=True) as (_, at):
+        # The driver of the browser that's walked, if that's Chrome.
+        b.targets(one={"kind": "webdriver", "url": at if name == "chrome" else url, "capabilities": capabilities})
+        got = ask("one", 5, ports=[urlsplit(at).port], body=body, at="session")
+        check(got[1] == [["works"] * 2] and not wrote.exists(), f"{name}: and at {at} no page starts any {got} {b.why(0)}")
 
 
 def left_over(b, program, args, capabilities):
@@ -921,7 +997,7 @@ def stand_in(b, driver):
     check(status == 1 and got == [B, N] and time.monotonic() - began < 12,
           f"a browser that stops answering is a broken step {got} {results[0]}")
 
-    b.targets(one={"kind": "webdriver", "url": driver["url"]},
+    b.targets(one={"kind": "webdriver", "url": driver["url"], "capabilities": {"browserName": "stand-in"}},
               far={"kind": "webdriver", "url": "http://192.0.2.1:1"})
     got = b.walk([{"name": "x", "go": "/"}], "one")
     check(got == (0, [[W]]), f"a webdriver target is one already running {got} {b.said}")
@@ -1020,7 +1096,7 @@ def main():
         chrome = os.environ.get("SHOTBOX_CHROME") or shutil.which("google-chrome")
         if not (program and chrome):
             return "in a real browser: no chromedriver and Chrome"
-        with started(program, Path(tmp) / "b", "--disable-build-check") as (_, url):
+        with started(program, Path(tmp) / "b", "--disable-build-check", unasked=True) as (_, url):
             driver = {"url": url, "capabilities": {"goog:chromeOptions": {
                 "binary": chrome, "args": ["--headless=new", "--window-size=900,700"]}}}
             real(b, driver)
@@ -1029,7 +1105,12 @@ def main():
             honest(b, driver)
             left_over(b, program, ["--disable-build-check"], driver["capabilities"])
         gecko, firefox = os.environ.get("SHOTBOX_GECKODRIVER") or shutil.which("geckodriver"), os.environ.get("SHOTBOX_FIREFOX") or shutil.which("firefox")
+        with started(program, Path(tmp) / "c") as (_, url):
+            by_a_page(b, program, "chrome", url, {"browserName": "chrome", **driver["capabilities"]})
         if gecko and firefox:
+            options = {"browserName": "firefox", "moz:firefoxOptions": {"binary": firefox, "args": ["-headless"]}}
+            with started(gecko, Path(tmp) / "g", "--websocket-port", "0") as (_, url):
+                by_a_page(b, program, "firefox", url, options)
             left_over(b, gecko, ["--websocket-port", "0"], {"moz:firefoxOptions": {"binary": firefox, "args": ["-headless"]}})
         for _ in range(50):
             if not of(tmp):

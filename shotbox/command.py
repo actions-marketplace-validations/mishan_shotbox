@@ -11,6 +11,7 @@ import threading
 from . import leftover
 from .session import SessionError
 from .targets import UNSUPPORTED, Unable, end_group, finish
+from .webdriver import exposed
 
 START_S, ACT_S = 600, 120
 
@@ -49,6 +50,8 @@ class Command:
                 raise ValueError
         except (ValueError, KeyError, TypeError):
             raise SessionError(f"{self.run[0]} said {line.strip()[:200]!r}, not how to drive it") from None
+        if why := exposed(info["webdriver"], info["capabilities"]):
+            raise SessionError(why)
         # What else it says goes to the log: unread, it would stop the program.
         threading.Thread(target=shutil.copyfileobj, args=(proc.stdout, sys.stdout), daemon=True).start()
         return info

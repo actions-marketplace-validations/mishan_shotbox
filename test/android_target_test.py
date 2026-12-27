@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from shotbox import targets  # noqa: E402
+from shotbox import targets, webdriver  # noqa: E402
 
 SB = str(Path(__file__).resolve().parent.parent / "bin/shotbox")
 NAME = os.environ.get("SHOTBOX_ANDROID")
@@ -147,6 +147,7 @@ def main():
 
     got, sh = up("--port", str(port))
     check(reaches(sh, "localhost", port), "the guest reaches the port it was given")
+    check(webdriver.exposed(got["webdriver"], got["capabilities"]) is None, "no page of this machine can ask its driver")
     want = phone.ram_mb
     total = int(sh("grep MemTotal /proc/meminfo").split()[1]) // 1024
     check(want * 0.8 < total <= want, f"the phone has the {want} MB it's given: {total} MB")

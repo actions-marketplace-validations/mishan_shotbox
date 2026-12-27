@@ -4,6 +4,12 @@
 
 ### Changes to check when upgrading
 
+- Chrome's and Edge's drivers on this machine have to be on a port that
+  browsers don't let a page ask, so that a web page can't use them. A
+  `webdriver` or `command` target with one on another port is refused:
+  [targets.md](docs/targets.md) names the ports. The Android target picks
+  one by itself. Use a current geckodriver.
+
 - An Android target's phone has 2 GB and 3 cores by default, not 4 GB
   and 4, and needs 4 GB free, not 6: it passes the same walkthroughs.
   Its screen is 720x1600 at 280 dpi, the same 411 dp wide as before,
