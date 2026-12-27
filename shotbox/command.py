@@ -2,11 +2,13 @@
 
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
 import threading
 
+from . import leftover
 from .session import SessionError
 from .targets import UNSUPPORTED, Unable, end_group, finish
 
@@ -25,8 +27,9 @@ class Command:
         if self.how["cwd"] and not os.path.isdir(self.how["cwd"]):
             return f"there's no {self.how['cwd']}"
         # As it's found once it's run: from its folder, on its own PATH.
-        program = os.path.join(self.how["cwd"] or "", self.run[0]) if "/" in self.run[0] else self.run[0]
-        if not shutil.which(program, path=self.how["env"].get("PATH")):
+        folder = self.how["cwd"] or ""
+        program = os.path.join(folder, self.run[0]) if "/" in self.run[0] else self.run[0]
+        if not shutil.which(program, path=os.pathsep.join(os.path.join(folder, p) for p in os.get_exec_path(self.how["env"]))):
             return f"there's no {self.run[0]}"
 
     def start(self, lease):
@@ -51,14 +54,18 @@ class Command:
         return info
 
     def act(self, lease, info, action, args):
+        # By this, what has left the action's process group is found too.
+        word = self.how["env"]["SHOTBOX_ACTION"] = secrets.token_hex(16)
         try:
             code, out, err, group = finish([*self.does, action, *args], self.act_s, **self.how)
         except subprocess.TimeoutExpired:
             raise SessionError(f"{action}: no end to it in {self.act_s} s") from None
         except OSError as e:
             raise SessionError(f"{action}: {self.does[:1]}: {e.strerror}") from None
+        finally:
+            leftover.end(word.encode(), 0)
         end_group(group)
         if code:
-            why = f"{action}: {(err or f'exit {code}').splitlines()[-1]}"
+            why = f"{action}: {(err or out or f'exit {code}').splitlines()[-1]}"
             raise Unable(why) if code == UNSUPPORTED else SessionError(why)
         return out

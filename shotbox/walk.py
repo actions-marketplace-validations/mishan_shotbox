@@ -348,11 +348,11 @@ class Touched(Leased):
 
         def typed():
             if not holds(self.value(element), had, text):
-                raise Broken(f'"{text}" was typed, and the field holds "{self.value(element)}"')
+                raise Broken(f'the field holds "{self.value(element)}"')
         try:
             until(5, typed)
-        except Broken as e:     # typing it again would only add to it
-            raise SessionError(str(e)) from None
+        except (Broken, Refused) as e:      # typing it again would only add to it
+            raise SessionError(f'"{text}" was typed, and {e}') from None
 
     def keyboard_up(self):
         if self.act("keyboard") != "shown":

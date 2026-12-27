@@ -60,7 +60,7 @@ PAGES = {
         const [b] = document.querySelectorAll('button'), hears = b.onclick; b.onclick = null;
         setTimeout(() => { b.onclick = hears; window.up = 1; }, 1500)</script>""",
     "/hand": """<a href="#x" onclick="out2.textContent='Tall pressed'" style="position:absolute;top:3000px;left:0;width:90px;height:2000px;display:block">Tall</a><p id=out2></p>
-        <label>Held <input value="was here"></label><label>Phone <input onkeyup="this.value = this.value.replace(/^(...)(...)(.*)$/, '($1) $2-$3')"></label><label>Name <input></label><label>Shy <input style="position:absolute;top:100px;left:0" onchange="" onkeyup="if (this.value === 'shy') this.value = 'shyshy'"></label><label>Password <input type=password></label><button style="position:absolute;top:300px;left:0;width:90px;height:40px">Under</button>
+        <label>Held <input value="was here"></label><label>Phone <input onkeyup="this.value = this.value.replace(/^(...)(...)(.*)$/, '($1) $2-$3')"></label><label>Name <input></label><label>Swapped <input onkeyup="const n = this.cloneNode(); n.value = this.value; n.removeAttribute('onkeyup'); this.replaceWith(n); n.focus()"></label><label>Shy <input style="position:absolute;top:100px;left:0" onchange="" onkeyup="if (this.value === 'shy') this.value = 'shyshy'"></label><label>Password <input type=password></label><button style="position:absolute;top:300px;left:0;width:90px;height:40px">Under</button>
         <div style="position:absolute;top:300px;left:0;width:90px;height:40px;background:red">Lid</div>
         <button style="position:absolute;top:2500px" onclick="out.textContent='Pressed'">Far down</button><p id=out></p>""",
     "/settles": """<body style="height:4000px" onscroll="setTimeout(() => settles.style.marginTop = '150px', 100)">
@@ -419,11 +419,12 @@ def hand(driver, action, *args):
     elif action == "screenshot" and "BLIND" in os.environ:
         sys.exit(int(os.environ["BLIND"]))
     elif action == "leave":
-        Path(os.environ["HAND_LOG"]).with_name("left").write_text(str(subprocess.Popen(["sleep", "300"]).pid))
+        Path(os.environ["HAND_LOG"]).with_name("left").write_text(" ".join(
+            str(subprocess.Popen(["sleep", "300"], start_new_session=away).pid) for away in (False, True)))
     elif action == "screenshot":
         Path(args[0]).write_bytes(base64.b64decode(webdriver.ask(session + "/screenshot")))
     elif action == "call":
-        print("no service here", file=sys.stderr)
+        print("no service here")
         sys.exit(77)
     else:
         sys.exit(f"no {action}")
@@ -455,6 +456,10 @@ def by_hand(b, driver):
                    {"name": "Shy", "type": "shy", "into": "Shy"}], "phone")
     check(got[1] == [[W, W, B]] and 'and the field holds "shyshy"' in b.why(2),
           f"what we scroll to press hasn't moved, and what is typed is read back {got} {b.why(1)}{b.why(2)}")
+    log.unlink()
+    got = b.walk([{"name": "Swapped", "go": "/hand", "type": "x", "into": "Swapped"}], "phone")
+    check(got == (1, [[B]]) and '"x" was typed, and' in b.why(0) and log.read_text().count("keys") == 1,
+          f"what can't be read back isn't typed again {got} {b.why(0)}; {log.read_text().split()}")
     got = b.walk([{"name": "x", "go": "/covered", "mark": "body > *"}, {"name": "Swipe", "scroll": 300, "still": "body > *"}], "phone")
     check(got[1] == [[W, F]] and re.search(r"moved by -[23]\d\d px", b.why(1)), f"a scroll is a swipe {got} {b.why(1)}")
     got = b.walk([{"name": "Dash", "go": "/hand", "type": "-abc", "into": "Name"}, {"name": "Held", "type": "now", "into": "Held"},
@@ -481,11 +486,14 @@ def by_hand(b, driver):
     (b.tmp / "near").mkdir()
     (b.tmp / "near/up").write_text("#!/bin/sh\n" + up)
     (b.tmp / "near/up").chmod(0o755)
-    b.targets(phone={**command, "run": ["./up"], "folder": str(b.tmp / "near")})
-    got = b.walk([{"name": "Leave", "go": "/hand", "act": ["leave"]}, {"name": "Marks", "type": "!?", "into": "Held"}], "phone")
-    check(got == (0, [[W, W]]), f"a program found from its folder, and marks alone typed after words {got} {b.why(0)}{b.why(1)}")
-    left = b.tmp / "left"
-    check(left.exists() and ended(left.read_text()), "what an action leaves running is ended")
+    near = {**command, "folder": str(b.tmp / "near")}
+    b.targets(phone={**near, "run": ["./up"]}, path={**near, "run": ["up"], "env": {**command["env"], "PATH": f".:{os.environ['PATH']}"}})
+    got = b.walk([{"name": "Marks", "go": "/hand", "type": "!?", "into": "Held"}], "phone", "path")
+    check(got == (0, [[W], [W]]), f"a program found from its folder, by its PATH too, and marks alone typed after words {got} {b.why(0)}{b.why(0, 1)}")
+    got = b.walk([{"name": "Leave", "go": "/hand", "act": ["leave"]}, {"name": "Ended", "within": 3, "after": [
+        "sh", "-c", f"for p in $(cat {b.tmp}/left); do ! kill -0 $p || exit 1; done"]}], "phone")
+    check(got == (0, [[W, W]]) and len((b.tmp / "left").read_text().split()) == 2,
+          f"what an action leaves running is ended with it, in a session of its own too {got} {b.why(1)}")
     b.targets(phone=command, dumb={**command, "run": ["echo", "hello"]}, gone={**command, "run": ["no-such-program"]})
     got = b.walk([{"name": "x", "go": "/"}, {"name": "Call", "act": ["call"]}, {"name": "Then", "go": "/"},
                   {"name": "Fly", "go": "/", "act": ["fly"], "apart": True}, {"name": "On", "go": "/", "apart": True}], "phone")

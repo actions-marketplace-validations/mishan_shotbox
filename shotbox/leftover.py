@@ -1,7 +1,7 @@
-"""Ends what a walk started, however the walk came to its end: a process
-beside it, whose stdin closes with the walk's own. What it ends has a word that
-nothing else has, in its environment or, a browser that a driver started, on its
-command line."""
+"""Ends what a walk or an action started. For a walk, however it came to its
+end: a process beside it, whose stdin closes with the walk's own. What it ends
+has a word that nothing else has, in its environment or, a browser that a driver
+started, on its command line."""
 
 import contextlib
 import os
