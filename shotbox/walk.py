@@ -46,7 +46,7 @@ const seen = (e) => {
     const r = e.getBoundingClientRect();
     return r.width > 1 && r.height > 1 && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
 };
-const inside = (within) => within ? [...new Set(all(document).filter((e) => e.matches(within)).flatMap((r) => all(r)))] : all(document);
+const inside = (within) => within ? [...new Set(all(document).filter((e) => e.matches(within)).flatMap((r) => [...r.shadowRoot ? all(r.shadowRoot) : [], ...all(r)]))] : all(document);
 """
 FIND = SCRIPT + r"""
 const [words, what, within] = arguments, found = [], off = [];

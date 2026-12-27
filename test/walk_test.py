@@ -88,6 +88,10 @@ PAGES = {
     "/itself": """<body style="margin:0"><div id=box style="height:60px;width:90px;overflow:auto"><p style="height:9000px">Off</p></div>
         <script>setInterval(() => { box.scrollTop += 20; }, 50)</script>""",
     "/inner": """<!doctype html><body style="margin:0"><div style="height:100vh;overflow:auto"><p style="height:3000px">Long</p></div>""",
+    "/host": """<button>Go</button><x-box><button>Light</button></x-box><script>
+        document.querySelector('x-box').attachShadow({ mode: 'open' }).innerHTML =
+            `<slot></slot><button onclick="this.textContent='In'">Go</button><label>Name <input onchange="this.after('Hello ' + this.value)"></label>`;
+        </script><label>Name <input></label>""",
     "/noisy": """<script>console.error('the reason')</script>""",
     "/long": """<label>Password <input type=password onblur="for (let n = 230; n < 300; n += 3) console.error('x'.repeat(n) + this.value)"></label>""",
     "/links": """<style>body{height:3000px}</style><button style="position:absolute;top:2500px" onclick="out.textContent='Done'">Far</button>
@@ -324,6 +328,10 @@ def real(b, driver):
                   {"name": "Scoped", "tap": "Go", "in": "section", "see": "In", "gone": "Done"},
                   {"name": "By CSS", **rows, "tap": {"css": "button"}, "in": "section", "see": "In"}], "one")
     check(got == (1, [[W, W, F, W, W]]) and "a moved by" in b.why(2), f"what should be still, and isn't {got} {b.why(2)}")
+    host = {"name": "Host", "go": "/host", "in": "x-box", "within": 2, "apart": True}
+    got = b.walk([{**host, "tap": "Go", "see": "In"}, {**host, "tap": {"css": "label + button, slot + button"}, "see": "In"},
+                  {**host, "type": "Ann", "into": "Name", "press": "Tab", "see": "Hello Ann"}, {**host, "tap": "Light"}], "one")
+    check(got == (0, [[W] * 4]), f"in a shadow host is in its shadow, and its own children {got} {b.why(0)}")
     got = b.walk([{**rows, "mark": "li"}, {"name": "Shift", "tap": "Shift", "see": {"css": "hr"}},
                   {"name": "Late", "tap": "Stay", "still": "li"}], "one")
     check(got == (1, [[W, W, F]]), f"a mark is where still counts from {got} {b.why(2)}")
