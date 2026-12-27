@@ -54,6 +54,42 @@ browser's options, so `capabilities` must have those or a `browserName`. Start
 chromedriver with `DBUS_SESSION_BUS_ADDRESS=disabled:`, or its Chrome moves to a
 systemd scope of its own, which ending the driver's own unit or cgroup misses.
 
+One that a program of yours starts, such as a virtual machine:
+
+```toml
+[tablet]
+kind = "command"
+run = ["my-tablet", "up"]           # stays, and says how to drive it
+act = ["my-tablet", "act"]          # is given an action and its words
+actions = ["page", "touch", "swipe", "keys", "keyboard", "screenshot"]
+folder = "/home/me/tablet"          # where both run
+env = { TABLET = "small" }
+memory_gb = 4                       # refuse to start with less free (default 0)
+start_s = 600                       # how long run may take to say so (default 600)
+act_s = 120                         # and act to end (default 120)
+```
+
+`run` is given the ports to lend in `SHOTBOX_PORTS`. Its first line is a JSON
+object with `webdriver` and `capabilities`, once both work. It and all it
+started are killed when the lease ends, and what an action leaves running when
+the action does. Nothing seals it.
+
+`shotbox walk` uses these actions where a target has `touch`, so that a finger
+and the target's own keyboard do what a person's would:
+
+| Action | |
+| --- | --- |
+| `page` | prints the screen's pixels left of the page and above it |
+| `touch X Y` | on the screen |
+| `swipe X Y X2 Y2` | |
+| `keys TEXT` | types it |
+| `keyboard` | prints `shown` or `hidden` |
+| `screenshot FILE` | the whole screen, a PNG |
+
+A secret is typed by WebDriver all the same, as an action's words can be read
+by any program on the machine, and so are a step's two taps with `again`. What
+was typed is read back: its letters and digits must be all that the field gained.
+
 ## Leases
 
 A lease ends at `down`, or when its time is up, counted from asking
@@ -71,7 +107,7 @@ set to this machine's.
 
 ## Its network
 
-The phone reaches the ports it was given and nothing else: not this
+This is of the `android` kind; nothing seals the others. The phone reaches the ports it was given and nothing else: not this
 machine's others, the LAN or the internet. `--internet` lets it reach the
 web, ports 80 and 443, by an HTTP proxy that refuses this machine and its
 networks. What ignores the system's proxy, and IPv6, stay cut off. One way
@@ -94,5 +130,6 @@ off. The emulator, adb and chromedriver see no home folder, `/run/user` or
 | `permission allow`, `deny` | answers the question on screen; Chrome's, in English |
 | `screenshot FILE` | the whole screen, a PNG |
 
-An action a target doesn't support exits 77, for a test to skip by name;
-`shotbox walk` shows the step as not tried.
+An action a target doesn't support, or a `command` target's own program that
+exits 77, exits 77, for a test to skip by name; `shotbox walk` shows the step as
+not tried, with what the program last said.

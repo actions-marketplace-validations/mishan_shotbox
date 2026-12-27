@@ -14,6 +14,7 @@ import secrets as tokens
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from html import escape
 from pathlib import Path
@@ -184,12 +185,19 @@ return all(document).filter((e) => e.matches(arguments[0]) && seen(e)).map((e) =
 FIELD = "input:not([type=hidden]), textarea, [contenteditable]"
 
 
-# Whether a finger meets it, at the middle of what shows of it.
-MET = """
-const [e] = arguments, v = visualViewport, r = e.getClientRects()[0] || new DOMRect();
+# In the screen's pixels: Firefox knows where on it the page is.
+GLASS = """
+const v = visualViewport, s = devicePixelRatio * v.scale;
+const corner = window.mozInnerScreenX === undefined ? null : [mozInnerScreenX * devicePixelRatio, mozInnerScreenY * devicePixelRatio];
+"""
+# Where a finger meets it, the middle of what shows of it, from the page's
+# corner, with how much of the page's height shows, and the corner; or [].
+MET = GLASS + r"""
+const [e] = arguments, r = e.getClientRects()[0] || new DOMRect();
 const mid = (a, b, from, size) => (Math.max(from, a) + Math.min(from + size, b)) / 2;
-const hit = e.getRootNode().elementFromPoint(mid(r.left, r.right, v.offsetLeft, v.width), mid(r.top, r.bottom, v.offsetTop, v.height));
-return !!hit && (e.contains(hit) || [...e.labels || []].some((l) => l.contains(hit)));
+const x = mid(r.left, r.right, v.offsetLeft, v.width), y = mid(r.top, r.bottom, v.offsetTop, v.height);
+const hit = e.getRootNode().elementFromPoint(x, y);
+return hit && (e.contains(hit) || [...e.labels || []].some((l) => l.contains(hit))) ? [(x - v.offsetLeft) * s, (y - v.offsetTop) * s, v.height * s, corner] : [];
 """
 SCROLLED = "return [scrollX, scrollY];"
 BRING = "arguments[0].scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); return true;"
@@ -285,6 +293,89 @@ class Leased(Browser):
         if not self.reach(element):
             raise Refused(NOT_YET[0], "something lies over it")
         self.tap(element, again_ms)
+
+
+class Touched(Leased):
+    """A browser on a target with a glass: what the page is given comes by a
+    finger and the target's own keyboard, and a picture is of all the screen."""
+
+    def __init__(self, got, guard):
+        super().__init__(got, guard)
+        self.corners = {}
+
+    def corner(self, height, known):
+        """Asked once for each height of the page that shows, as a bar of the
+        browser's comes and goes: a target may not say while the page moves."""
+        if not known and height not in self.corners:
+            self.corners[height] = [float(n) for n in self.act("page").split()]
+        return known or self.corners[height]
+
+    def click(self, element):
+        at = self.run(MET, {ELEMENT: element})
+        if not at:      # the next try may meet it, once a bar of the browser's has settled from the scroll
+            self.reach(element)
+            raise Refused(NOT_YET[0], "it isn't in sight, or something lies over it")
+        left, top = self.corner(*at[2:])
+        self.act("touch", round(left + at[0]), round(top + at[1]))
+
+    def finger(self, element, again_ms):
+        # Two taps a set time apart are the driver's, as an action may take any time.
+        if again_ms:
+            return super().finger(element, again_ms)
+        self.click(element)
+        self.taps += 1
+
+    def type(self, element, text, secret=False):
+        for _ in range(3):      # the first touch may give a field the focus and no keyboard
+            self.click(element)
+            with contextlib.suppress(Broken):
+                until(4, self.keyboard_up)
+                break
+        else:
+            raise Broken("touched three times, and no keyboard came up")
+        if secret:      # an action's words can be read by any program here
+            return super().type(element, text)
+        had = self.value(element)
+        self.act("keys", text)
+
+        def typed():
+            if not holds(self.value(element), had, text):
+                raise Broken(f'"{text}" was typed, and the field holds "{self.value(element)}"')
+        try:
+            until(5, typed)
+        except Broken as e:     # typing it again would only add to it
+            raise SessionError(str(e)) from None
+
+    def keyboard_up(self):
+        if self.act("keyboard") != "shown":
+            raise Broken("no keyboard")
+
+    def scroll(self, down):
+        middle, height, scale, known = self.run(GLASS + "return [v.width / 2 * s, v.height * s, s, corner]")
+        left, top = self.corner(height, known)
+        far = down * scale
+        while abs(far) >= 1:
+            now = max(-height * .5, min(height * .5, far))
+            y = top + height * (.75 if now > 0 else .25)
+            self.act("swipe", round(left + middle), round(y), round(left + middle), round(y - now))
+            far -= now
+
+    def picture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "screen.png"
+            self.act("screenshot", file)
+            try:
+                return file.read_bytes()
+            except OSError as e:
+                raise Broken(f"the target made no picture: {e.strerror}") from None
+
+
+def holds(value, had, text):
+    """Whether what was typed went into what the field had, or in its place. The
+    page may set it out its own way, as (555) 12-34."""
+    if any(c.isalnum() for c in text):      # else what it's made of is all there is to go by
+        value, had, text = ("".join(c for c in s.casefold() if c.isalnum()) for s in (value, had, text))
+    return value == text or value in (had[:n] + text + had[n:] for n in range(len(had) + 1))
 
 
 def is_place(at):
@@ -709,7 +800,7 @@ def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow
     n = last = 0
     try:
         with leased(name, site, column) as got, contextlib.closing(leftover.Guard()) as guard:
-            browser = Leased(got, guard)
+            browser = (Touched if "touch" in got["actions"] else Leased)(got, guard)
             column["browser"] = browser.name
             try:
                 if slow:

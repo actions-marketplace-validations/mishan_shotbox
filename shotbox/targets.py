@@ -39,7 +39,8 @@ from pathlib import Path
 
 from .session import SessionError, in_network, own_network
 
-KINDS = {"android": "shotbox.android:Android", "webdriver": "shotbox.webdriver:Running"}
+KINDS = {"android": "shotbox.android:Android", "command": "shotbox.command:Command",
+         "webdriver": "shotbox.webdriver:Running"}
 UNSUPPORTED = 77    # what automake's tests, and others since, exit with to be skipped
 
 

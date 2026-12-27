@@ -36,6 +36,8 @@
   before or after, scroll, wait for something to go, look inside one part of the
   page, and hold things still. `--short` leaves out the steps marked `full`,
   and `--join` makes one page of walks taken on several machines.
+- A target of the kind `command` is started and worked by a program of yours.
+  A walk touches and types on it by its own actions.
 
 - `shotbox-flows FLOW.yaml --shots DIR --check` and `checkFlow()` in the
   Node package check a flow file, a feature's screens and the ways between
