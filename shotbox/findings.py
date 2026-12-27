@@ -1,6 +1,5 @@
 """What somebody found wrong, checked for completeness and made one page: docs/findings.md."""
 
-import argparse
 import datetime
 import json
 import re
@@ -9,6 +8,7 @@ from html import escape
 from pathlib import Path
 
 from . import targets
+from .options import Parser
 from .page import STYLE, fresh, shell
 from .session import SessionError
 from .walk import BROKEN, NOT_TRIED, WORKS
@@ -210,9 +210,9 @@ def draft(out):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="shotbox findings", description="Check what was found, and "
-                                "make one page of it: docs/findings.md.",
-                                epilog="Exits 0 if written, 2 if the file is wrong.")
+    p = Parser(prog="shotbox findings", description="Check what was found, and "
+               "make one page of it: docs/findings.md.",
+               epilog="Exits 0 if written, 2 if the file is wrong.")
     p.add_argument("file", type=Path, nargs="?", metavar="FILE.toml")
     p.add_argument("--out", type=Path, metavar="DIR", help="a new or empty folder")
     p.add_argument("--draft", type=Path, metavar="WALK_OUT",

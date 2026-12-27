@@ -1,7 +1,6 @@
 """`shotbox walk`: one list of steps in each target's browser, and one page of
 what came of it. docs/walk.md."""
 
-import argparse
 import contextlib
 import io
 import json
@@ -14,6 +13,7 @@ from pathlib import Path
 from urllib.parse import quote, quote_plus, urljoin, urlsplit
 
 from . import targets
+from .options import Parser
 from .page import STYLE, fresh, shell
 from .session import SessionError
 from .webdriver import ELEMENT, LOOPBACK, Browser, Refused, Silent
@@ -379,10 +379,10 @@ def run(a, secrets):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="shotbox walk", description="Take the same steps in each "
-                                "target's browser, and make one page of how it went: docs/walk.md.",
-                                epilog="Exits 0 if all works, 1 if anything is broken, 2 if "
-                                "anything wasn't tried for another reason.")
+    p = Parser(prog="shotbox walk", description="Take the same steps in each "
+               "target's browser, and make one page of how it went: docs/walk.md.",
+               epilog="Exits 0 if all works, 1 if anything is broken, 2 if "
+               "anything wasn't tried for another reason.")
     p.add_argument("walk", type=Path, metavar="WALK.toml")
     p.add_argument("--on", action="append", required=True, metavar="TARGET",
                    help="a target of the config's (repeatable)")

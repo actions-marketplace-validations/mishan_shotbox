@@ -34,6 +34,8 @@
 - `key` takes X11's names for the symbols of printable ASCII, as
   `xdotool` does: `exclam`, `at`, `question`, `underscore` and the rest,
   which need no quoting in a shell (#421).
+- An unknown option's error names the likely one, by its spelling or as a
+  known guess: `start --size 800x700` asks if you meant `--screen` (#418).
 - `shotbox target up NAME --port N` lends a test a clean Android phone, in
   the emulator, whose Chrome WebDriver drives and which reaches the host's
   port N and nothing else; `target act` does what WebDriver can't: back,
@@ -115,6 +117,10 @@
 
 ### Fixed
 
+- `term` gives its program `TERM=xterm-256color`, which its terminal is,
+  not the `TERM` shotbox was started with: from GNU screen, say, programs
+  drew with 8 colors. `--shoot` with `--env TERM=NAME` or `--pass TERM`
+  still sets another.
 - A plain click held its button for no time at all, and a touch
   interface's press recognizer ignored it: it's held 50 ms now, as a
   hand's is (#417). `--hold 0` is still instant.

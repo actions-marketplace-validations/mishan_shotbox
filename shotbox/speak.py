@@ -9,7 +9,6 @@ defaults and nothing of the person's is read or written. What it says is
 read from its debug log, which has a line for each thing it says.
 """
 
-import argparse
 import json
 import os
 import re
@@ -22,6 +21,7 @@ import time
 from pathlib import Path
 
 from . import a11y, color, x
+from .options import Parser
 from .screen import Screen, SessionError, wait_for
 
 # An entry of Orca's debug log for each thing it says: 51's is
@@ -237,10 +237,10 @@ def lines(got, shade=lambda text, style: text):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="shotbox a11y speak",
-                                description="Inside `shotbox run --a11y`: start Orca, press "
-                                            "keys, and say what it said after each, with "
-                                            "what has the focus, a line each.")
+    p = Parser(prog="shotbox a11y speak",
+               description="Inside `shotbox run --a11y`: start Orca, press "
+                           "keys, and say what it said after each, with "
+                           "what has the focus, a line each.")
     p.add_argument("--keys", nargs="+", metavar="CHORD",
                    help="press these, in turn (Tab until the focus comes round)")
     p.add_argument("--max", type=int, default=50, metavar="N",
