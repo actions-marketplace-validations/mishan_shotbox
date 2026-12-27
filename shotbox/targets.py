@@ -14,6 +14,8 @@ config, with:
               `up` prints: at least webdriver (a port in the lease's
               network) and capabilities
   act(l, info, action, args)   do one, given what start returned
+  restore(lease)   if it has one: undo what the lease of that id changed,
+              once nothing of the lease runs
 """
 
 import argparse
@@ -39,7 +41,8 @@ from pathlib import Path
 from .options import Parser
 from .session import SessionError, in_network, own_network
 
-KINDS = {"android": "shotbox.android:Android", "webdriver": "shotbox.webdriver:Running"}
+KINDS = {"android": "shotbox.android:Android",
+         "android-device": "shotbox.device:Device", "webdriver": "shotbox.webdriver:Running"}
 UNSUPPORTED = 77    # what automake's tests, and others since, exit with to be skipped
 
 
@@ -85,6 +88,8 @@ def database():
     db.execute("CREATE TABLE IF NOT EXISTS leases (id TEXT PRIMARY KEY, target TEXT UNIQUE NOT "
                "NULL, asked TEXT NOT NULL, net INTEGER, info TEXT, error TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS bases (target TEXT PRIMARY KEY, made TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS devices (serial TEXT PRIMARY KEY, lease TEXT NOT "
+               "NULL, config TEXT NOT NULL, was TEXT NOT NULL)")
     return db
 
 
@@ -441,6 +446,8 @@ def up(a):
     env = {"PYTHONPATH": ":".join([str(Path(__file__).resolve().parent.parent),
                                    *filter(None, sys.path)]), "PATH": os.environ["PATH"],
            "XDG_STATE_HOME": str(state.parent.parent)}
+    restore = [f"--property=ExecStopPost={sys.executable} -m shotbox.targets restore {lease}"
+               ] if hasattr(kind, "restore") else []
     try:
         # "truncate:" would empty it again for ExecStopPost.
         log.unlink(missing_ok=True)
@@ -450,7 +457,7 @@ def up(a):
              f"--unit={unit(lease)}", f"--property=RuntimeMaxSec={a.seconds}",
              # Nothing it leaves is kept, so nothing gets to save it.
              "--property=KillSignal=SIGKILL", f"--property=StandardOutput=append:{log}",
-             "--property=StandardError=inherit",
+             "--property=StandardError=inherit", *restore,
              f'--property=ExecStopPost=/bin/rm -rf -- "{state / lease}"',
              *[f"--setenv={k}={v}" for k, v in env.items()],
              "--", sys.executable, "-m", "shotbox.targets", "keep", lease],
@@ -484,6 +491,16 @@ def end(db, lease):
     if on(lease):
         raise SessionError(f"lease {lease} is still on: systemctl --user status {unit(lease)}")
     db.execute("DELETE FROM leases WHERE id = ?", (lease,))
+    if db.execute("SELECT 1 FROM devices WHERE lease = ?", (lease,)).fetchone():
+        sys.stderr.write(f"shotbox: lease {lease}'s device isn't put back; its next up will\n")
+
+
+def restore(lease):
+    """Run by the unit as it stops, however it stops."""
+    with closing(database()) as db:
+        row = db.execute("SELECT config FROM devices WHERE lease = ?", (lease,)).fetchone()
+    if row:
+        adapter("device", json.loads(row["config"])).restore(lease)
 
 
 def down(a):
@@ -575,6 +592,8 @@ def main(argv):
 if __name__ == "__main__":
     if sys.argv[1] == "keep":
         keep(sys.argv[2])
+    elif sys.argv[1] == "restore":
+        restore(sys.argv[2])
     elif sys.argv[1] == "guard":
         join(int(sys.argv[2]))
         sys.exit(guard())

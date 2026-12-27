@@ -1,7 +1,8 @@
 # Targets
 
 `shotbox target` lends a test a clean machine with a real browser on it.
-Today that is an Android phone in the emulator, with its own Chrome.
+Today that is an Android phone in the emulator, with its own Chrome, or a
+real [phone or tablet](#a-real-phone-or-tablet) that's plugged in.
 
 ```sh
 shotbox target list                      # what's in the config, and whether it could start now
@@ -46,6 +47,30 @@ capabilities = { browserName = "firefox" }
 Its lease keeps others off it, but starts and seals nothing, so what follows
 about networks and actions isn't true of it. With another machine's address,
 `--port` fails, as `localhost` isn't this machine there.
+
+## A real phone or tablet
+
+```toml
+[tablet]
+kind = "android-device"
+serial = "..."                      # as `adb devices` shows it; told to nobody
+adb = "/opt/android-sdk/platform-tools/adb"
+chromedriver = "/opt/chromedriver"  # of the device's Chrome's major version
+```
+
+Turn on USB debugging, plug it in and allow this machine on its screen.
+`list` says what's missing if it isn't ready. A PIN or pattern has to be
+unlocked by hand.
+
+**Nothing of it is sealed.** It's on its own network, `--internet` changes
+nothing, and this machine's other users can reach its adb and chromedriver. Use a
+device kept for tests, with no personal account on it: Chrome's data isn't
+cleared, so cookies stay from one lease to the next.
+
+When a lease ends, however it does, what it changed is put back: rotation,
+text size, theme, the keyboard's and stay-awake settings, and the ports. If the
+device is unplugged by then, `down` says so and its next lease does it. Two
+small files stay in its `/data/local/tmp`.
 
 ## Leases
 
