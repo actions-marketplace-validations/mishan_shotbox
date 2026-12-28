@@ -485,12 +485,14 @@ def words(b):
 def acted(b):
     """Whether what the last step does shows, where what's expected was there before it."""
     page = "<h1>Cart</h1><button onclick=\"%s\">Add</button><p id=out></p><p style='height:3000px'></p>"
-    add, opens = {"name": "Add", "tap": "Add", "within": 2}, {"name": "Cart", "go": "/rows", **OPEN}
+    grows = "<h1>Cart</h1><p id=out style='height:3000px'></p><script>setInterval(async () => { if (await (await fetch('/poked')).text() !== 'Shut') out.style.height = '%s'; }, 50)</script>"
+    add, opens, poke = {"name": "Add", "tap": "Add", "within": 2}, {"name": "Cart", "go": "/door", **OPEN}, {"name": "Poke", "act": ["poke"], "within": 2}
     for what, does, last, comes in (
             ("nothing says", "out.textContent = 'Added'", add, False), ("what it waits for came", "out.textContent = 'Added'", {**add, "see": "Added"}, True), ("it was there already", "", {**add, "see": "Cart"}, False),
-            ("it went", "this.remove()", {**add, "gone": {"css": "button"}}, True), ("a scroll", "", {"name": "Down", "scroll": 300}, True), ("a scroll and a dead button", "", {**add, "scroll": 300}, False)):
+            ("it went", "this.remove()", {**add, "gone": {"css": "button"}}, True), ("a scroll", "", {"name": "Down", "scroll": 300}, True), ("a scroll and a dead button", "", {**add, "scroll": 300}, False),
+            ("an act that makes the page longer", "4000px", poke, True), ("an act that does nothing", "3000px", poke, False)):
         file = b.write("moved", name="acted", moved={"right": {"see": "Cart"}, "wrong": {"see": "Lost"}, "step": [opens, last]})
-        with mock.patch.object(Shop, "spoil", staticmethod(lambda path, _, does=does: (200, page % does))), mock.patch.object(replay, "MOST", replay.SHOWN):
+        with mock.patch.object(Shop, "spoil", staticmethod(lambda path, answer, does=does, page=grows if last is poke else page: (200, page % does if path == "/door" else answer))), mock.patch.object(replay, "MOST", replay.SHOWN):
             b.replay(file, b.new, "--prove")
         with contextlib.closing(sqlite3.connect(file.with_suffix(".replay.db"))) as db:
             got = db.execute("SELECT acted FROM try").fetchall()
@@ -502,6 +504,8 @@ UNSEEN = {
     "off the page": "<p style='position:absolute;left:-9999px'>IT</p>", "above it": "<p style='position:absolute;top:-500px'>IT</p>", "off the window for good": "<p style='position:fixed;left:3000px'>IT</p>",
     "a box of 1 px": "<p style='position:absolute;width:1px;height:1px;overflow:hidden'>IT</p>", "a box shut": "<div style='height:0;overflow:hidden'><p>IT</p></div>", "folded": "<details><summary>More</summary>IT</details>",
     "another slide": "<div style='width:100px;overflow:hidden;white-space:nowrap'><span style='display:inline-block;width:100px'>1</span><span style='display:inline-block'>IT</span></div>",
+    "the slide before": "<div style='margin-left:300px;width:100px;overflow:hidden'><p style='margin-left:-100px;width:100px'>IT</p></div>",
+    "past a page that can't be scrolled there": "<style>body { overflow-x: hidden }</style><p style='position:absolute;left:3000px'>IT</p>",
     "no size": "<p style='font-size:0'>IT</p>", "a choice not made": "<select><option>One<option>IT</select>"}
 SEEN = {
     "plain": "<p>IT</p>", "further down": "<p style='margin-top:4000px'>IT</p>", "in a list that scrolls": "<div style='height:50px;overflow:auto'><p style='margin-top:400px'>IT</p></div>",
