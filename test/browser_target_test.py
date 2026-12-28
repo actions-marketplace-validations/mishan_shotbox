@@ -297,6 +297,14 @@ def by_proxy(tmp, name, conf):
         check(json.loads(target("list", "--json", "--config", theirs)[1])[0]["why_not"] is None, f"{name}: which is told before it's lent")
 
 
+def sealed_by_proxy(tmp, name):
+    """What a sealed one is asked for beyond its ports goes to the proxy."""
+    proxy = served(Proxy)
+    with shotbox.lent(name, config=tmp / f"{name}.toml", proxy=proxy.server_port, seconds=60) as page, contextlib.suppress(shotbox.Refused):
+        page.go("http://canary.invalid/x", 30)
+    check("http://canary.invalid/x" in proxy.asked, f"{name}: a sealed one goes by the proxy {proxy.asked}")
+
+
 def past_it(page):
     """What reaches a UDP port and a TCP port of this machine that a page asks of as WebRTC and WebTransport do."""
     came = []
@@ -331,6 +339,14 @@ def unproxied(tmp):
               "args": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"args": ["--no-proxy-server"]}}, "--no-proxy-server"),
               "pref": ("webdriver", {"browserName": "firefox", "moz:firefoxOptions": {"prefs": {"network.proxy.type": 0}}}, "network.proxy.type"),
               "attached": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"debuggerAddress": "localhost:1"}}, "debuggerAddress"),
+              "bare": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"args": ["no-proxy-server"]}}, "no-proxy-server"),
+              "bypass": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"args": ["proxy-bypass-list=*"]}}, "proxy-bypass-list=*"),
+              "extended": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"extensions": ["AAAA"]}}, "extensions"),
+              "unswitched": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"excludeSwitches": ["proxy-server"]}}, "excludeSwitches"),
+              "nested": ("webdriver", {"browserName": "chrome", "goog:chromeOptions": {"prefs": {"webrtc": {"ip_handling_policy": "default"}}}}, "webrtc"),
+              "profile": ("webdriver", {"browserName": "firefox", "moz:firefoxOptions": {"profile": "AAAA"}}, "profile"),
+              "profiled": ("webdriver", {"browserName": "firefox", "moz:firefoxOptions": {"args": ["-profile", "/x"]}}, "-profile"),
+              "plain": ("webdriver", {"browserName": "chrome", "acceptInsecureCerts": True, "goog:chromeOptions": {"binary": "/x", "args": ["--headless=new", "window-size=800,600"], "prefs": {"intl.accept_languages": "fr"}}}, None),
               "silent": ("command", None, '"proxy": 4003'), "heeds": ("command", 4003, None)}
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Ready, bind_and_activate=False) as driver:
         driver.socket.close()
@@ -456,6 +472,7 @@ def main(tmp):
         asked_for_both(tmp, name, conf)
         shut_twice(tmp, name)
         by_proxy(tmp, name, conf)
+        sealed_by_proxy(tmp, name)
         two_at_once(tmp, name)
     ended_by_another(tmp, next(iter(here)))
     for name, why in lacks.items():

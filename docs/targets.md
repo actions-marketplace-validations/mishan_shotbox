@@ -131,12 +131,15 @@ or fails:
 
 | | |
 | --- | --- |
-| `webdriver` | its driver is told to by `capabilities`, so they have to name Chrome, Edge or Firefox, and have no proxy settings of their own. It goes to `localhost` by the proxy too, and may send nothing past it for WebRTC. Tried with Chrome 159 and Firefox 162, not with Edge |
+| `webdriver` | its driver is told to by `capabilities`, so they have to name Chrome, Edge or Firefox, and have only what's known to leave the proxy be, such as a window's size, a language or `--headless`: a profile or an extension, say, is refused. It goes to `localhost` by the proxy too, and is told to send no UDP past it for WebRTC. Tried with Chrome 159 and Firefox 162, not with Edge |
 | `command` | `run` is given the port in `SHOTBOX_PROXY`, and has to say `"proxy": PORT` in its first line. That's its word, which nothing checks, as `up` and a walk's page say: a Chrome still sends WebRTC's UDP past a proxy unless its `webrtc.ip_handling_policy` is `disable_non_proxied_udp` |
 | `browser`, `android` | the proxy is set, but they go to the ports they're lent directly. Those and the proxy are all they reach |
 
-It's the browser that is kept to the proxy, not its driver, nor what a page has
-another program on this machine do.
+A browser that isn't sealed can still leak. In Chrome, a page that names a TURN
+server has that name looked up in this machine's DNS, not by the proxy, so it can
+send out data in names. Nor is its driver kept to the proxy, or what a page has
+another program on this machine do. Where nothing may leak, use a `browser`
+target.
 
 ## From Python
 

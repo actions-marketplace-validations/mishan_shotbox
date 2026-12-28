@@ -138,28 +138,34 @@ class Running:
 
 CHROMES = {"chrome": "goog:chromeOptions", "chromium": "goog:chromeOptions", "microsoftedge": "ms:edgeOptions", "msedge": "ms:edgeOptions"}
 FIREFOX = "moz:firefoxOptions"
-AROUND = ("--proxy-", "--no-proxy-server", "--webrtc-ip-handling-policy", "network.proxy.", "webrtc.", "media.peerconnection.ice.")
+# What leaves a browser with its proxy. All else is refused beside one: there
+# are more ways around it than could be listed.
+ASKED = {"browserName", "browserVersion", "platformName", "acceptInsecureCerts", "pageLoadStrategy", "timeouts", "unhandledPromptBehavior", "webSocketUrl",
+         "goog:loggingPrefs", FIREFOX, *CHROMES.values()}
+OPTIONS = {"args", "binary", "log", "mobileEmulation", "prefs"}
+ARGS = {"headless", "window-size", "window-position", "start-maximized", "width", "height", "force-device-scale-factor", "hide-scrollbars", "lang", "user-agent", "mute-audio",
+        "autoplay-policy", "use-fake-device-for-media-stream", "use-fake-ui-for-media-stream", "no-sandbox", "disable-gpu", "disable-dev-shm-usage"}
+PREFS = ("intl.", "layout.css.", "general.useragent.", "ui.", "media.autoplay.")
 
 
 def around(capabilities):
-    """What in these would keep a browser from the proxy it's given, or None."""
-    if "proxy" in capabilities:
-        return "proxy"
-    for options in (v for v in capabilities.values() if isinstance(v, dict)):
-        for name in [n for n in ("debuggerAddress", "androidPackage") if n in options] + [*options.get("args", []), *options.get("prefs", {})]:
-            if name in ("debuggerAddress", "androidPackage") or str(name).startswith(AROUND):
-                return name
-    return None
+    """The first of these that isn't known to leave a browser with its proxy, or None."""
+    options = [v for k, v in capabilities.items() if k.endswith("Options") and isinstance(v, dict)]
+    return next((str(name) for name in [
+        *(k for k in capabilities if k not in ASKED),
+        *(k for o in options for k in o if k not in OPTIONS),
+        *(a for o in options for a in o.get("args", []) if not str(a).isdecimal() and str(a).lstrip("-").split("=")[0] not in ARGS),
+        *(p for o in options for p in o.get("prefs", {}) if not p.startswith(PREFS))]), None)
 
 
 def proxied(capabilities, port, sealed):
     """The same, for a browser that goes by the proxy on our `port`, if there's
     one. One that isn't sealed is told to go to localhost by it too, and to
-    send nothing past it for WebRTC, which browsers do unless they're told."""
+    send no UDP past it for WebRTC, which browsers do unless they're told."""
     if not port:
         return capabilities
     if it := around(capabilities):
-        raise SessionError(f"it can't be given a proxy: its capabilities have {it}")
+        raise SessionError(f"it can't be given a proxy: its capabilities have {it}, which may go around one")
     at = f"127.0.0.1:{port}"
     asked = capabilities | {"proxy": {"proxyType": "manual", "httpProxy": at, "sslProxy": at}}
     if sealed:
