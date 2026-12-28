@@ -68,14 +68,9 @@ server really kept something. They are given no secret. What one leaves running
 in the background goes on until the target's walk ends, or is killed. It's known by
 a word in the variable `SHOTBOX_WALK`.
 
-Case and spacing don't count in words. `see` finds them inside longer ones too,
-"paid" in "unpaid", though not a number in a longer number: "2 charges" isn't
-in "12 charges". Of a page that isn't drawn at all, nothing is there. But words
-that are see-through, covered or off the screen are; a selector is a little
-stricter: what `{ css = ".total" }` finds can't be see-through. `within` is how
-many seconds `go`, finding things and `see` each get (default 10). A
-`localhost` site is lent to the target by its port; for any other, the target
-is given the internet.
+Case and spacing don't count in words. `within` is how many seconds `go`,
+finding things and `see` each get (default 10). A `localhost` site is lent to the
+target by its port; for any other, the target is given the internet.
 
 ## A page that isn't ready
 

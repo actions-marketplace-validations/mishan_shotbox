@@ -130,6 +130,7 @@ keeps out of one); `box` is in the viewport, as `boundingBox()` is. Neither
 | `broken` | a picture that didn't load, a link or button that draws nothing, text such as `undefined`, `NaN`, `[object Object]` or `{{name}}` | `undefined` and `NaN` in code, and in the prose of a page that has code; "an undefined ..."; a swatch, or a link laid over its card |
 | `squeezed` | a column so narrow that it breaks every few letters | lines broken by hand, scripts written without spaces |
 | `contrast` | text under WCAG's ratio for its size, by [axe-core](https://github.com/dequelabs/axe-core) | what's disabled |
+| `faint` | WCAG 1.4.11: under 3:1, an icon that is all a button or link shows, or the edge of a field, or of a check box, radio button or switch the page draws itself; `how` it is in the `id`, `icon` or `edge` | an icon beside words; a button's own edge; a swatch; what's disabled; the browser's own check box; a field whose border, line, fill or ring, or that of the box close round it, is plain enough |
 | `spilled` | text, a control or a picture past the edge of a card, a button or anything else with a border or a color of its own | a badge or a face set over the edge by its position or margin; what floats |
 
 All of them leave out what's hidden, `inert` or for screen readers only,
@@ -162,8 +163,17 @@ axe-core`. Without it a note says contrast wasn't measured. What axe isn't
 sure of is a note too, and only with a ratio under the limit: a lone letter,
 say, but not words on a picture, which have none. Axe takes a page with no
 background for white, even in a dark `color-scheme`, and doesn't reckon
-with a `filter`; `shotbox a11y contrast` measures the pixels. For names,
-roles, labels, `alt` and ARIA, use axe-core itself.
+with a `filter`; `shotbox a11y contrast` measures the pixels.
+
+`faint` needs no axe-core, which has no such rule. It goes by computed colors,
+so an icon in an `<img>` or a background picture, and anything on a picture, a
+gradient or a `filter`, is counted in a note and not measured; so is a field
+that's plain enough while it has the focus. Any one part of an icon that's
+plain enough is enough. A field with no edge at all is a note.
+It can't tell a logo, which WCAG excuses: give it an `ignore`. It doesn't see a
+check box drawn by its label's `::before`, a slider, or a `contenteditable`.
+
+For names, roles, labels, `alt` and ARIA, use axe-core itself.
 
 ## Spots
 
