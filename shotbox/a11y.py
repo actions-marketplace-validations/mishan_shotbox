@@ -886,7 +886,7 @@ def tab_walk(key="Tab", most=50, window=None, settle=2.0, timeout=10, visible=Fa
     Atspi = atspi()
     screen = Screen()
 
-    def press(k, before):
+    def press(k, before, again=True):
         """Press `k`, if any, and once the focus has left `before` for a
         node, or after `settle`, the node it's on, or None. With no `k` or
         window, None at once if a program doesn't answer: it may have the
@@ -897,8 +897,15 @@ def tab_walk(key="Tab", most=50, window=None, settle=2.0, timeout=10, visible=Fa
         while True:
             now = tab_read(Atspi, window, focus=True, screen=screen)
             if (now is not None and (before is None or now._id != before._id)
-                    or time.monotonic() > end or not k and now is None and QUIET and not window):
+                    or not k and now is None and QUIET and not window):
                 return now
+            if time.monotonic() > end:
+                other = now and focus_outside(Atspi, window, now, settle, marked=True)
+                # Only the mark was left behind, as in Firefox from a page into
+                # its iframe: the keys go on from the other one.
+                if other and other._id == now._id and again:
+                    return press(k, before, again=False)
+                return other or now
             time.sleep(0.05)
 
     if window:
@@ -1102,16 +1109,24 @@ def tab_read(Atspi, window, timeout=10, focus=False, screen=None, why="stopped w
     return got
 
 
-def focus_outside(Atspi, window, n, settle, after=False):
+def focus_outside(Atspi, window, n, settle, after=False, marked=False):
     """Give the focus to the first node outside `n` (`after` it) that takes
-    it (AT-SPI's grab_focus), and the node it's then on, or None."""
+    it (AT-SPI's grab_focus), and the node it's then on, or None. With
+    `marked`, only to one marked focused as `n` is, in another document: a
+    browser's controls and each page have a focus of their own, so when Tab
+    goes from one to the other, the one left can keep its mark, and the keys.
+    Within one, two marked are one focus said twice (a list and its row).
+    `n` if it stays marked and the other is in a page inside its own."""
+    def document(o):
+        return o.path.rpartition("/document web[")[0]
     containers = roles(Atspi, CONTAINERS)
     nodes = [o for _, o in tab_read(Atspi, window)]
     if after:
         nodes = nodes[next((i for i, o in enumerate(nodes) if o._id == n._id), len(nodes)):]
     for o in nodes:
         if ("focusable" in o.states and "disabled" not in o.states and o._role not in containers
-                and o._id != n._id and not o.path.startswith(n.path + "/")):
+                and o._id != n._id and not o.path.startswith(n.path + "/")
+                and (not marked or "focused" in o.states and document(o) != document(n))):
             try:
                 Atspi.Component.grab_focus(o._acc)
             except Exception:   # gone, or it won't
@@ -1122,6 +1137,8 @@ def focus_outside(Atspi, window, n, settle, after=False):
                 if now is not None and now._id != n._id:
                     return now
                 time.sleep(0.05)
+            if marked and document(o).startswith(document(n) + "/document web["):
+                return n
     return None
 
 

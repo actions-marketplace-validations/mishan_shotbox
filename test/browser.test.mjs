@@ -21,11 +21,13 @@ import { after, before, test } from 'node:test';
 
 import { dress, film, frames, gif, pageErrors, sealed, steady } from '../node/index.mjs';
 
-let chromium = null, why = false;
+let chromium = null, why = false, fox = null;
 
 try
 {
-    ({ chromium } = await import('playwright'));
+    const { chromium: c, firefox } = await import('playwright');
+    chromium = c;
+    fox = await fs.access(firefox.executablePath()).then(() => firefox.executablePath(), () => null);
     await fs.access(chromium.executablePath());
 }
 catch (e)
@@ -721,6 +723,52 @@ for (const [name, no, start] of [
         }
     });
 }
+
+/* A new profile for Firefox, whose Mozilla builds open their Terms of Use over
+   the page in one, which leaves it out of the tree. */
+const profile = async (dir) =>
+{
+    await fs.mkdir(path.join(dir, 'profile'));
+    await fs.writeFile(path.join(dir, 'profile', 'user.js'), ['termsofuse.bypassNotification', 'datareporting.policy.dataSubmissionPolicyBypassNotification']
+        .map((name) => `user_pref("${name}", true);\n`).join(''));
+};
+
+/* Playwright's Firefox marks the page's button focused as Tab comes into it, but
+   leaves its toolbar's marked too, and the keys there; and from the page into an
+   iframe, only the mark. Only it does, so nothing is said to be skipped where it
+   isn't installed. */
+if (fox)
+    test('Playwright\'s Firefox on an --a11y session: check walks from the toolbar into the page, and through its iframes', { skip: atspi() }, async () =>
+    {
+        const shotbox = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'bin', 'shotbox');
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-'));
+
+        await profile(dir);
+        await fs.writeFile(path.join(dir, 'page.html'), `<!doctype html><title>a11y-three</title>
+            <style>button:focus { outline: 3px solid #06c } #none:focus { outline: none }</style>
+            <button>First</button> <button id="none">Second</button>
+            <iframe srcdoc="<button>One</button>"></iframe>
+            <iframe srcdoc="<style>button:focus { outline: none }</style><button>Two</button>"></iframe> <button>Third</button>`);
+        try
+        {
+            const got = spawnSync(shotbox, ['run', '--a11y', '--', 'sh', '-c', `
+                "$2" --new-instance --profile "$1/profile" "file://$1/page.html" >/dev/null 2>&1 &
+                "$0" wait node '^Third$' --window 'a11y-three.*' --timeout 60 >/dev/null
+                "$0" focus 'a11y-three.*'; "$0" key ctrl+l
+                "$0" wait node Search --window 'a11y-three.*' --state focused >/dev/null
+                "$0" check --window 'a11y-three.*' --skip name --json
+                st=$?; kill $!; exit $st`, shotbox, dir, fox], { encoding: 'utf8' });
+
+            assert.equal(got.status, 1, got.stderr);
+            const { problems, unchecked } = JSON.parse(got.stdout);
+            /* The address bar's suggestions are over some of the page's text. */
+            assert.deepEqual([problems.filter((n) => n.check === 'focus').map((n) => [n.name, n.problem.split(':')[0]]), unchecked], [[['Second', 'focus not shown'], ['Two', 'focus not shown']], {}]);
+        }
+        finally
+        {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
 
 test('a11y lint of a page whose browser hangs once its tree is read: not all checked, and it waits once',
      { skip: why || atspi() }, async () =>
