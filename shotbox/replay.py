@@ -581,7 +581,7 @@ def plan(a, kept, case, target):
 def sit(a, kept, run, case, target, how, secrets, left):
     """The sitting in which this run tried it there until its tries were enough, and what it's of."""
     made_of = fingerprint(case, target)
-    with leased(target, a.site, left) as got:
+    with leased(target, a.site, left, []) as got:
         sitting, tries = kept.sit(run, case, target, made_of), []
         while not how.enough(tries):
             tried, png = take(got, case, a.site, secrets, a.file.resolve().parent, how.hold, left)

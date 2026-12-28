@@ -59,6 +59,7 @@ And these say more about it:
 | `still` | what this CSS selector finds may not move on the screen, or go, during the step, or since a step that marked the same; what we scroll to press something, or a page opened again, doesn't count |
 | `full = true` | left out for a target given as `--short` instead of `--on` |
 | `only` | takes the step only on targets of these names, such as `["phone-*"]` |
+| `needs` | what a target may [lack](#what-a-target-lacks), such as `["sound"]` |
 | `away = true` | the page isn't in front after the step, as when a phone shows its home screen, so its [checks](#checks) aren't made; the report says of which steps |
 
 `{run}` in a step is a word of the target's own, new for each walk, for what
@@ -70,7 +71,9 @@ a word in the variable `SHOTBOX_WALK`.
 
 Case and spacing don't count in words. `within` is how many seconds `go`,
 finding things and `see` each get (default 10). A `localhost` site is lent to the
-target by its port; for any other, the target is given the internet.
+target by its port; for any other, the target is given the internet, or with
+`--proxy` that alone. A `browser` target has no internet to be given, so it
+walks another site only by a proxy.
 
 ## A page that isn't ready
 
@@ -169,6 +172,30 @@ the phone, whose clock is set to this machine's. What to know of them:
 - The page is busy before its own listeners hear of the tap, not after,
   and its network and the rest of the machine are as fast as ever.
 
+## What a target lacks
+
+`--lacks FILE` is what a program of yours found out of each target, in JSON: all
+that it looked for, with why it's lacking, or null where it isn't:
+
+```json
+{ "phone": { "sound": "its audio clock stands still", "camera": null }, "desk": { "*": "it isn't sealed" } }
+```
+
+It's refused if it leaves out a target of the walk, or anything a step there
+needs, or names a target that isn't in the config: a misspelled word would
+else pass as one that's there.
+
+A step with one of these in its `needs` isn't tried there, with the reason, and
+nor are those after it that aren't `apart`. A target that lacks `*` isn't started.
+
+`--config FILE` takes the targets from another file, `--port N` lends each more
+ports than the site's, and `--proxy N` is [`target up`'s](targets.md): a target that can't be kept to it isn't walked.
+
+`--findings FILE` puts what a person found, in the form of
+[findings.md](findings.md), at the top of the page, and how many of each severity
+in its first words. A critical or major one makes the exit status 1. `--join`
+keeps those of the walks it joins, each once.
+
 ## Several machines
 
 A walk takes its targets one after another. For targets that can be busy at
@@ -198,7 +225,8 @@ A target that would take no step, as each is `full` or `only` for others, is ref
 
 `--out` is a new or empty folder. `index.html` in it needs no server or
 script, and `results.json` holds the same. The exit status is 0 if all
-works, 1 if anything is broken or has a problem, and 2 if anything wasn't tried
+works, 1 if anything is broken or has a problem, or a finding given by
+`--findings` is critical or major, and 2 if anything wasn't tried
 or not all checked, something may still run, or the walk itself is wrong.
 
 ## Secrets

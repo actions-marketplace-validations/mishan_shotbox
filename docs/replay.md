@@ -16,14 +16,13 @@ END
 python3 -m http.server 8001 --bind 127.0.0.1 --directory old &
 ```
 
-A [target](targets.md) in `~/.config/shotbox/targets.toml`, here the Chrome of a
-chromedriver that was started with `--port=6697`:
+A [target](targets.md) in `~/.config/shotbox/targets.toml`, for which `shotbox
+target found` prints the browsers here that can be driven:
 
 ```toml
 [desk]
-kind = "webdriver"
-url = "http://localhost:6697"
-capabilities = { browserName = "chrome", "goog:chromeOptions" = { args = ["--headless=new"] } }
+kind = "browser"
+driver = "/opt/chromedriver/chromedriver"   # wherever yours is
 ```
 
 And `shop.toml`, a file as [`shotbox findings`](findings.md) takes it, in which
@@ -65,9 +64,9 @@ shotbox replay shop.toml --prove --site http://localhost:8001 --build old --on d
 says "proven: pay-twice, on desk, build old: the fault showed in 3 of 3 tries".
 
 `steps`, `seen` and `expected` are for people, as ever. The replay's steps are
-those of [a walk](walk.md), but for `full`, `only`, `apart` and `away`. `on`
-has to name [targets](targets.md) of your config. What holds for every replay
-in the file can be in a table of its own, none of which is needed:
+those of [a walk](walk.md), but for `full`, `only`, `apart`, `away` and
+`needs`. `on` has to name [targets](targets.md) of your config. What holds for
+every replay in the file can be in a table of its own, none of which is needed:
 
 ```toml
 [replay]
