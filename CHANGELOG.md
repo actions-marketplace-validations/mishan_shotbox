@@ -4,6 +4,12 @@
 
 ### Changes to check when upgrading
 
+- Chrome's and Edge's drivers on this machine have to be on a port that
+  browsers don't let a page ask, so that a web page can't use them. A
+  `webdriver` or `command` target with one on another port is refused:
+  [targets.md](docs/targets.md) names the ports. The Android target picks
+  one by itself. Use a current geckodriver.
+
 - An Android target's phone has 2 GB and 3 cores by default, not 4 GB
   and 4, and needs 4 GB free, not 6: it passes the same walkthroughs.
   Its screen is 720x1600 at 280 dpi, the same 411 dp wide as before,
@@ -46,6 +52,13 @@
   already running. [docs/walk.md](docs/walk.md). `--slow` keeps the page busy
   as each tap begins, as a slow phone is, in Chrome, and a step's `again`
   taps twice with a set gap.
+- A walk's `[checks]` look each page over for sideways scrolling, words cut
+  off, covered controls and console errors. Its steps can run a command
+  before or after, scroll, wait for something to go, look inside one part of the
+  page, and hold things still. `--short` leaves out the steps marked `full`,
+  and `--join` makes one page of walks taken on several machines.
+- A target of the kind `command` is started and worked by a program of yours.
+  A walk touches and types on it by its own actions.
 
 - `shotbox-flows FLOW.yaml --shots DIR --check` and `checkFlow()` in the
   Node package check a flow file, a feature's screens and the ways between
@@ -93,6 +106,11 @@
   Each has a selector and a box, and what it couldn't tell is said. It
   changes nothing on the page. What's meant can be ignored by selector and
   kind, with a reason.
+- `spots(page)` in the Node package asks, spot by spot and pressing nothing,
+  what a press would reach, and returns what looks pressable but does
+  nothing, such as words lying over a card's stretched link, what's covered
+  and by how much, and where a press works another control. `sweep` does it
+  too with `spots: true`, and marks the spot in the picture (#408).
 - `sweep(context, pages)` in the Node package runs `layout` on each page at
   each width, theme and text size and says each fault once, with a small
   picture of it. It compares what should be the same from page to page, such
@@ -119,6 +137,11 @@
 
 ### Fixed
 
+- `a11y lint` missed pictures with no `alt` in a web page: Chromium names
+  the main one itself (`To get missing image descriptions, open the context
+  menu.`). In Firefox it could miss any node with no name: Firefox says
+  the first one asked about, and a control with no size, is -1 by -1,
+  which was taken for not drawn.
 - `term` gives its program `TERM=xterm-256color`, which its terminal is,
   not the `TERM` shotbox was started with: from GNU screen, say, programs
   drew with 8 colors. `--shoot` with `--env TERM=NAME` or `--pass TERM`

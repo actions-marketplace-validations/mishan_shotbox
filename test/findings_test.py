@@ -99,33 +99,40 @@ with tempfile.TemporaryDirectory(prefix="findings-") as tmp:
           and before == {p.name: p.read_bytes() for p in (tmp / "out").iterdir()}, ran.stderr)
 
     names = ["Open the shop", 'Say "hi" # \\ \n\x00\x1f\x7f\u2028 \U0001f43b', "Pay", "Log out"]
-    works, broken, off = ({"result": r} for r in ("works", "broken", "not tried"))
+    works, broken, off, flawed, out = ({"result": r} for r in ("works", "broken", "not tried", "has a problem", "left out"))
     broken |= {"why": "gone\n[[finding]]\x00", "picture": "2-2.png"}
     walked = tmp / "walk"
     walked.mkdir()
     (walked / "2-2.png").write_bytes(PNG)
     (walked / "results.json").write_text(json.dumps({
-        "walk": "shop", "date": "2026-12-27 10:00 PST", "summary": "x", "steps": names, "targets": [
-            {"target": "desk", "browser": "b", "results": [works] * 4},
-            {"target": "phone", "browser": "b", "results": [works, broken, off, works]}]}))
+        "walk": "shop", "summary": "x", "steps": names, "targets": [
+            {"target": "desk", "browser": "b", "date": "2026-12-27 10:00 PST", "results": [works, works, works, {**flawed, "fault": True}], "left": ["lease a1 is still on"]},
+            {"target": "phone", "browser": "b", "date": "2026-12-27 10:09 PST", "results": [works, broken, off, {**flawed, "away": True}]},
+            {"target": "lost", "browser": "", "date": "", "results": [out, off, off, off]}]}))
     drafted = findings("--draft", walked).stdout
     draft = tomllib.loads(drafted)
-    check("a draft has what broke, and the way there",
-          [(f["title"], f["on"], f["steps"]) for f in draft["finding"]] == [(names[1], ["phone"], names[:2])], drafted)
-    check("a draft tells where each step works and where it wasn't tried",
+    check("a draft has what broke or first had a problem, and the way there",
+          [(f["title"], f["on"], f["steps"]) for f in draft["finding"]] == [(names[1], ["phone"], names[:2]), (names[3], ["desk"], names)], drafted)
+    check("a draft tells how else each step went, and where",
           [(c["what"], c["on"], c["result"]) for c in draft["checked"]] == [
-              (names[0], ["desk", "phone"], "works"), (names[1], ["desk"], "works"), (names[2], ["desk"], "works"),
-              (names[2], ["phone"], "not tried"), (names[3], ["desk", "phone"], "works")], drafted)
+              (names[0], ["desk", "phone"], "works"), (names[0], ["lost"], "left out"), (names[1], ["desk"], "works"), (names[1], ["lost"], "not tried"),
+              (names[2], ["desk"], "works"), (names[2], ["phone", "lost"], "not tried"),
+              (names[3], ["phone"], "has a problem, its page not looked over"), (names[3], ["lost"], "not tried"),
+              ("The end of the walk", ["desk"], "may have left something running: lease a1 is still on")], drafted)
     file = walked / "f.toml"
     file.write_text(drafted)
     ran = findings(file, "--out", tmp / "drafted")
     check("a draft is refused for what only a person can say",
           ran.returncode == 2 and [w for w in ("summary", "severity", "seen", "expected") if f"{w} is " in ran.stderr]
-          == ["summary", "severity", "seen", "expected"] and len(ran.stderr.splitlines()) == 4, ran.stderr)
+          == ["summary", "severity", "seen", "expected"] and len(ran.stderr.splitlines()) == 7, ran.stderr)
     file.write_text(drafted.replace('severity = ""', 'severity = "minor"').replace('= ""', '= "Said"'))
     ran = findings(file, "--out", tmp / "drafted")
     check("a draft that's filled in makes a page, with the walk's picture",
           ran.returncode == 0 and (tmp / "drafted/1-1.png").exists(), ran.stderr)
+    (walked / "results.json").write_text(json.dumps({"walk": "shop", "date": "2026-12-27 10:00 PST", "steps": ["Pay"],
+                                                     "targets": [{"target": "desk", "results": [works]}]}))
+    ran = findings("--draft", walked)
+    check("the first walks' form is read too", 'date = "2026-12-27"' in ran.stdout and 'result = "works"' in ran.stdout, ran.stderr)
     (walked / "results.json").write_text("[]")
     ran = findings("--draft", walked)
     check("what isn't a walk's is refused", ran.returncode == 2 and "isn't a walk's" in ran.stderr and not ran.stdout, ran.stderr)

@@ -3750,6 +3750,7 @@ browser flows "flow files, checked"
 browser flows-layout "flow drawings, laid out"
 browser flows-page "flow documents, in a browser"
 browser layout "layout, in a browser"
+browser spots "spots, in a browser"
 browser sweep "sweep, in a browser"
 browser taps "taps, in a browser"
 # wait idle and a browser: Chromium answers, but its page can't be asked,

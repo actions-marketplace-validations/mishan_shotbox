@@ -4,7 +4,6 @@ Nothing of it is sealed, so what a lease changes is saved first and put back."""
 import http.server
 import json
 import os
-import socket
 import subprocess
 import threading
 import urllib.error
@@ -122,7 +121,7 @@ class Device(Android):
                          "settings put secure show_ime_with_hard_keyboard 1")
         for port in lease.asked["ports"]:
             self.adb(None, "reverse", f"tcp:{port}", f"tcp:{port}")
-        with socket.create_server(("127.0.0.1", 0)) as free:
+        with targets.unasked() as free:
             port = free.getsockname()[1]
         # Not in the lease's network: its adb forwards are the host's. What it
         # says would have the serial, in the lease's log.
@@ -169,9 +168,11 @@ class Device(Android):
             def log_message(self, *_):
                 pass
 
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Front)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Front, bind_and_activate=False)
+        server.socket.close()
+        server.socket = targets.unasked()
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        return f"http://127.0.0.1:{server.server_port}"
+        return f"http://127.0.0.1:{server.socket.getsockname()[1]}"
 
     def choose(self, body):
         """A new session's request, made to be for this device and to keep

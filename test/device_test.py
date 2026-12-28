@@ -14,6 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent.parent))
+from shotbox import webdriver  # noqa: E402
 from shotbox.device import Device  # noqa: E402
 
 SB = str(HERE.parent.parent / "bin/shotbox")
@@ -69,6 +70,7 @@ DRIVER = """#!/usr/bin/env python3
 import http.server, json, subprocess, sys
 from pathlib import Path
 at = Path(__file__).with_name("asked.json")
+Path(__file__).with_name("port").write_text(sys.argv[1].partition("=")[2])
 class Driver(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -202,6 +204,8 @@ def one_lease(b):
     got = b.up()
     r = b.sb("up", "tablet")
     check(r.returncode and got["lease"] in r.stderr, "a device in use is refused, naming its lease")
+    for url in got["webdriver"], f"http://127.0.0.1:{(b.tmp / 'port').read_text()}":
+        check(webdriver.exposed(url, got["capabilities"]) is None, "no web page can ask its driver")
     ask = json.dumps({"capabilities": {"alwaysMatch": {"goog:chromeOptions": {
         "androidKeepAppDataDir": False, "args": ["--x"]}}}}).encode()
     with urllib.request.urlopen(got["webdriver"] + "/session", ask) as answer:

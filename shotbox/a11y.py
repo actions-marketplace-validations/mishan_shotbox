@@ -737,6 +737,11 @@ def ignored(ignore, web=False):
     return skip
 
 
+def own_name(n):
+    """A node's name, but for one its browser made up (for_lint())."""
+    return "" if n.get("made_up") else n.name
+
+
 def lint(nodes, ignore=()):
     """(node, what's wrong) for each showing control, image or focusable node
     a screen reader would have no name to say for. An image inside a named
@@ -749,7 +754,7 @@ def lint(nodes, ignore=()):
     by_path = {n.path: n for n in nodes}
     said_inside, focus_inside = set(), set()
     for n in nodes:
-        for inside, holds in ((said_inside, n.name), (focus_inside, "focusable" in n.states)):
+        for inside, holds in ((said_inside, own_name(n)), (focus_inside, "focusable" in n.states)):
             path = n.path
             while holds and "/" in path:
                 path = path.rsplit("/", 1)[0]
@@ -766,7 +771,7 @@ def lint(nodes, ignore=()):
 
     problems = []
     for n in nodes:
-        if n.name or n.get("drawn") is False:
+        if own_name(n) or n.get("drawn") is False:
             continue
         if n.role in controls or (n.role == "text" and "editable" in n.states):
             problems.append((n, f"{n.role} with no name"))
@@ -789,32 +794,52 @@ def related(Atspi, acc, kind):
         return []
 
 
+def gone(acc):
+    """Whether `acc`, which didn't say what it was asked, went while we
+    looked. If its program stopped answering, it's one that didn't answer,
+    and noted so."""
+    try:
+        app = acc.get_application()
+    except Exception:
+        return True
+    return not (app is not None and app.get_child_count() < 0 and stalled(app, cut=True))
+
+
 def undrawn(Atspi, n):
     """Whether `n` says it has no size: GTK 3's -1 by -1 for what it
     doesn't draw (a notebook's tab, with its tabs hidden), though it's
-    showing."""
+    showing. Not in a web page, where Firefox says it of anything it's yet
+    to place, and of a control that has no size."""
     try:
         e = n._acc.get_extents(Atspi.CoordType.WINDOW)
     except Exception:
-        # Gone while we looked, or its program stopped answering: then
-        # it's one that didn't answer, not a node left out.
-        try:
-            app = n._acc.get_application()
-        except Exception:
-            return True
-        return not (app is not None and app.get_child_count() < 0 and stalled(app, cut=True))
-    return (e.width, e.height) == (-1, -1)
+        return gone(n._acc)
+    return (e.width, e.height) == (-1, -1) and "/document web[" not in n.path
 
 
 def for_lint(Atspi, nodes):
     """Note on each node lint could find wrong, read live, what it reads of
     it: "drawn", false where it isn't (undrawn()), and in a web page,
     where it is in the DOM (dom()). Only of those, as the rest are many
-    in a page, and each a round trip."""
-    controls = role_names(CONTROLS)
+    in a page, and each a round trip. And "made_up", on an image in one
+    whose name is Chromium's own, for want of an `alt`: how to ask for a
+    description. A name the page gives is said to be explicit."""
+    controls, silent = role_names(CONTROLS), set()
     for n in nodes:
-        if not n.name and (n.role in controls or n.role == "image" or "focusable" in n.states
-                           or n.role == "text" and "editable" in n.states):
+        if (n.role == "image" and n.name and "/document web[" in n.path
+                and id(n._top) not in silent):
+            try:
+                got = n._acc.get_attributes()
+            except Exception:
+                got = None
+            if got is None:
+                # Each more it's asked would wait as long again.
+                if not gone(n._acc):
+                    silent.add(id(n._top))
+            elif "roledescription" in got and "explicit-name" not in got:
+                n["made_up"] = True
+        if not own_name(n) and (n.role in controls or n.role == "image" or "focusable" in n.states
+                                or n.role == "text" and "editable" in n.states):
             if undrawn(Atspi, n):
                 n["drawn"] = False
             dom(Atspi, n)
@@ -3950,7 +3975,7 @@ def dom(Atspi, n):
         pass
     # What's typed in a field is never said, nor saved with a tree: it
     # can be anything.
-    text = ((n.name if "editable" in n.states else n.get("_run") or n.name or contents(Atspi, n))
+    text = ((n.name if "editable" in n.states else n.get("_run") or own_name(n) or contents(Atspi, n))
             or "").replace("\ufffc", "").strip()
     n.update({**({"dom": el} if el else {}),
               **({"text": text[:40] + "…" * (len(text) > 40)} if text else {})})
@@ -4405,7 +4430,7 @@ def saved(path):
                 and n.get("drawn", False) is False and isinstance(n.get("text", ""), str)
                 and element(n.get("dom", {"tag": ""}))
                 # What contrast --save adds.
-                and all(n.get(k, True) is True for k in ("filled", "switch", "large", "moved"))
+                and all(n.get(k, True) is True for k in ("filled", "switch", "large", "moved", "made_up"))
                 and n.get("showing", False) is False
                 and all(isinstance(n.get(k, ""), str) for k in ("contents", "shut_by", "toolkit"))
                 and isinstance(n.get("color", "#000000"), str)

@@ -5,6 +5,8 @@ import base64
 import contextlib
 import http.client
 import json
+import socket
+import threading
 import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
@@ -27,6 +29,9 @@ BUSY = f"""addEventListener('pointerdown', (e) => {{
     console.warn('{LATE}');
 }}, {{ capture: true }});"""
 LOOPBACK = ("localhost", "127.0.0.1", "::1")
+# Of the ports that no browser lets a page ask, by any means: those of
+# https://fetch.spec.whatwg.org/#port-blocking that Chrome keeps to too.
+UNASKED = 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080
 
 
 class Refused(Exception):
@@ -49,6 +54,15 @@ def understood():
         raise Silent("what answered isn't a WebDriver") from None
 
 
+def whole(value):
+    """What JSON can hold and no file or terminal can, half a character, taken out."""
+    if isinstance(value, dict):
+        return {whole(k): whole(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [whole(v) for v in value]
+    return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace") if isinstance(value, str) else value
+
+
 @understood()
 def ask(url, method="GET", body=None, timeout=None):
     request = urllib.request.Request(url, method=method, headers={"Content-Type": "application/json"},
@@ -58,15 +72,44 @@ def ask(url, method="GET", body=None, timeout=None):
     try:
         try:
             with opener.open(request, timeout=timeout or ANSWER) as r:
-                return json.load(r)["value"]
+                return whole(json.load(r)["value"])
         except urllib.error.HTTPError as e:
             with e:
-                value = json.load(e)["value"]
+                value = whole(json.load(e)["value"])
             raise Refused(str(value["error"]), str(value.get("message") or "")) from None
     except TimeoutError:
         raise Silent(f"the browser stopped answering: nothing in {timeout or ANSWER} s") from None
     except (OSError, http.client.HTTPException) as e:
         raise Silent(f"the browser can't be reached: {getattr(e, 'reason', e)}") from None
+
+
+def is_here(host):
+    """Whether a URL's host is this machine, by any name or address of its own."""
+    host = (host or "").lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    with contextlib.suppress(OSError, UnicodeError):
+        for family, kind, _, _, address in socket.getaddrinfo(host, 0, type=socket.SOCK_STREAM):
+            with contextlib.suppress(OSError), socket.socket(family, kind) as s:
+                s.bind(address)   # which only an address of ours lets us
+                return True
+    return False
+
+
+def exposed(url, capabilities):
+    """Why a web page could have this driver start programs, or None. Chrome's
+    and Edge's do it for any page of localhost, so one that may be theirs has
+    to be where no browser lets a page ask."""
+    with understood():
+        parts = urlsplit(url)
+        port = parts.port
+        name = str(capabilities.get("browserName") or "").lower()
+        other = name and name not in ("chrome", "chromium", "microsoftedge", "msedge") and not any(k.startswith(("goog:", "ms:")) for k in capabilities)
+    if other or port in UNASKED or not is_here(parts.hostname):
+        return None
+    return (f"a web page could have {'its' if name else 'a Chrome or Edge'} driver start programs: have it listen on one of the ports "
+            f"{', '.join(map(str, UNASKED))}, which browsers don't let a page ask"
+            + ("" if name else ", or name its browser in capabilities if it's another"))
 
 
 class Running:
@@ -75,9 +118,12 @@ class Running:
 
     def __init__(self, conf):
         self.url, self.capabilities = conf["url"].rstrip("/"), conf.get("capabilities", {})
+        self.window = conf.get("window")
 
     def lacks(self):
         try:
+            if why := exposed(self.url, self.capabilities):
+                return why
             status = ask(self.url + "/status", timeout=5)
         except (Refused, Silent) as e:
             return str(e)
@@ -87,18 +133,52 @@ class Running:
     def start(self, lease):
         if lease.asked["ports"] and urlsplit(self.url).hostname not in LOOPBACK:
             raise SessionError("it's another machine, where localhost isn't this one")
-        return {"webdriver": self.url, "capabilities": self.capabilities}
+        return {"webdriver": self.url, "capabilities": self.capabilities, "window": self.window}
+
+
+def marked(capabilities, word):
+    """The same, for a browser that has the word where another program on this machine can see it."""
+    asked = json.loads(json.dumps(capabilities))
+    for key, names in {"goog:chromeOptions": ("chrome",), "ms:edgeOptions": ("MicrosoftEdge", "msedge"), "moz:firefoxOptions": ("firefox",)}.items():
+        if key not in asked and asked.get("browserName") not in names:
+            continue
+        options = asked.setdefault(key, {})
+        if "androidPackage" in options or "debuggerAddress" in options:
+            continue    # not on this machine, or not ours to end
+        options["args"] = [*options.get("args", []), f"--shotbox-walk={word}"]
+    return asked
 
 
 class Browser:
-    def __init__(self, url, capabilities):
-        got = ask(url + "/session", "POST", {"capabilities": {"alwaysMatch": capabilities}}, START)
+    def __init__(self, url, capabilities, window, guard):
+        # Ends the browser if we can't: a driver that's gone, or killed, leaves it running.
+        self.guard = guard
+        self.url, self.taps, self.log = None, 0, []
+        # The console's errors since they were last asked for, and why any may be missing.
+        self.heard, self.deaf = None, "it was never listened to"
+        try:
+            self.begin(url, marked(capabilities, guard.word), window)
+        except BaseException:
+            with contextlib.suppress(Refused, Silent):
+                self.quit()
+            raise
+
+    def begin(self, url, capabilities, window):
+        self.guard.awaited = True
+        try:
+            got = ask(url + "/session", "POST", {"capabilities": {"alwaysMatch": capabilities}}, START)
+        except Refused:
+            self.guard.awaited = False
+            raise
+        self.guard.awaited = False
         with understood():
             self.url, caps = f"{url}/session/{got['sessionId']}", got["capabilities"]
             self.name = " ".join(str(caps[k]) for k in ("browserName", "browserVersion", "platformName")
                                  if caps.get(k))
-            self.taps = 0
+            self.socket = caps.get("webSocketUrl")
             self.is_chrome = "goog:chromeOptions" in caps
+        if window:
+            self.post("window/rect", x=0, y=0, width=window[0], height=window[1])
 
     def post(self, path, timeout=None, **body):
         return ask(f"{self.url}/{path}", "POST", body, timeout)
@@ -108,11 +188,10 @@ class Browser:
         self.post("url", ANSWER + seconds, url=url)
 
     def run(self, script, *args):
-        return self.post("execute/sync", script=script, args=args)
-
-    def css(self, selector):
-        with understood():
-            return [e[ELEMENT] for e in self.post("elements", using="css selector", value=selector)]
+        got = self.post("execute/sync", script=script, args=args)
+        if got is None:     # all of ours answer, but a page on its way out doesn't
+            raise Refused("javascript error", "the page gave no answer")
+        return got
 
     def click(self, element):
         self.post(f"element/{element}/click")
@@ -139,17 +218,86 @@ class Browser:
         self.post("goog/cdp/execute", cmd="Page.addScriptToEvaluateOnNewDocument",
                   params={"source": BUSY % ms, "worldName": "shotbox"})
 
+    def drain(self):
+        """What the driver kept of the console. It tells it once, so all that
+        need any of it take it from `log`."""
+        with understood():
+            self.log += [(e["level"], e["message"]) for e in self.post("se/log", type="browser")]
+
     def late(self):
         """How many presses met a busy page since this was last asked."""
-        with understood():
-            return sum(LATE in e["message"] for e in self.post("se/log", type="browser"))
+        self.drain()
+        return len(self.take(True))
 
-    def type(self, element, text):
+    def take(self, late):
+        """The late presses, or all else, out of the log, which a thread may be adding to."""
+        old = self.log[:]
+        self.log[:len(old)] = [e for e in old if (LATE in e[1]) != late]
+        return [e for e in old if (LATE in e[1]) == late]
+
+    def type(self, element, text, secret=False):
         self.post(f"element/{element}/value", text=text)
 
     def press(self, key):
         self.post("actions", actions=[{"type": "key", "id": "keys", "actions": [
             {"type": "keyDown", "value": key}, {"type": "keyUp", "value": key}]}])
+
+    def scroll(self, down):
+        with understood():
+            width, height = self.run("return [innerWidth, innerHeight]")
+        self.post("actions", actions=[{"type": "wheel", "id": "wheel", "actions": [
+            {"type": "scroll", "x": width // 2, "y": height // 2, "deltaX": 0, "deltaY": down, "duration": 300}]}])
+
+    def listen(self):
+        """Hear the console's errors from here on."""
+        self.deaf = None
+        if not isinstance(self.socket, str):
+            try:
+                self.drain()
+            except (Refused, Silent) as e:  # one without it may answer in no way of WebDriver's
+                self.deaf = f"this browser's driver doesn't tell them: {e}"
+            self.log = []
+            return
+        try:
+            from websockets.sync.client import connect
+        except ImportError:
+            self.deaf = "Python's websockets isn't here"
+            return
+        try:
+            self.heard = connect(self.socket, open_timeout=ANSWER, proxy=None, max_size=None)
+            self.heard.send(json.dumps({"id": 1, "method": "session.subscribe",
+                                        "params": {"events": ["log.entryAdded"]}}))
+            if json.loads(self.heard.recv(ANSWER)).get("type") != "success":
+                self.deaf = "this browser refused to tell them"
+                return
+        except Exception as e:      # websockets has many of its own
+            self.deaf = str(e) or type(e).__name__
+            return
+
+        def hear():
+            why = "the browser stopped telling them"
+            try:
+                for message in self.heard:
+                    entry = json.loads(message).get("params", {})
+                    if entry.get("level") == "error":
+                        self.log.append(("SEVERE", whole(str(entry.get("text")))))
+            except Exception as e:
+                why = f"{why}: {e or type(e).__name__}"
+            self.deaf = why
+        threading.Thread(target=hear, daemon=True).start()
+
+    def errors(self):
+        """The console's errors since this was last asked, and why there may be more."""
+        deaf = self.deaf
+        if not deaf and not self.heard:
+            try:
+                self.drain()
+            except Refused as e:
+                deaf = str(e)
+        return [said for level, said in self.take(False) if level == "SEVERE"], deaf
+
+    def value(self, element):
+        return self.run("return arguments[0].value ?? arguments[0].textContent", {ELEMENT: element})
 
     def is_password(self, element):
         return ask(f"{self.url}/element/{element}/property/type") == "password"
@@ -162,4 +310,8 @@ class Browser:
             return base64.b64decode(ask(self.url + "/screenshot"), validate=True)
 
     def quit(self):
-        ask(self.url, "DELETE")
+        if self.heard:
+            with contextlib.suppress(Exception):
+                self.heard.close()
+        if self.url:
+            ask(self.url, "DELETE")

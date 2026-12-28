@@ -19,6 +19,7 @@ export { mutated } from './mutate.mjs';
 export { sealed, type Seal, type SealOptions } from './sealed.mjs';
 export { serve } from './serve.mjs';
 export { shoot, type Accept, type Mask, type Shoot, type ShootOptions, type ShootPage, type ShotView } from './shoot.mjs';
+export { spots, type SpotFinding, type SpotIgnore, type SpotKind, type Spots, type SpotsOptions } from './spots.mjs';
 export { sweep, type Fault, type Sweep, type SweepOptions, type SweepPage, type SweepView } from './sweep.mjs';
 export { taps, type Aim, type Answer, type Moment, type Outcome, type Tap, type Taps,
          type TapsOptions } from './taps.mjs';

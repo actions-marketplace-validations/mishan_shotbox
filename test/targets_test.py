@@ -2,6 +2,7 @@
 """shotbox target's leases, with a made-up kind of target that is a real
 process: how each ends, and that nothing is left. test/targets_test.py."""
 
+import contextlib
 import http.server
 import json
 import os
@@ -21,7 +22,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent.parent))
-from shotbox import android, session, targets  # noqa: E402
+from shotbox import android, session, targets, webdriver  # noqa: E402
 
 SB = str(HERE.parent.parent / "bin/shotbox")
 fails = 0
@@ -137,18 +138,53 @@ def relayed():
     server.socket = lease.listen()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        for uid in (os.getuid(), os.getuid() + 1):
+        ports, mine = [], os.getuid()
+        for uid in (mine, mine + 1):
             with mock.patch("os.getuid", return_value=uid):
-                port = lease.expose(server.socket.getsockname()[1])
+                ports.append(lease.expose(server.socket.getsockname()[1]))
+            with contextlib.suppress(OSError):
+                urllib.request.urlopen(f"http://127.0.0.1:{ports[-1]}/{uid}", timeout=10).close()
+        check(asked == [f"/{mine}"], f"only its owner gets through to a lease {asked}")
+        check(len({*ports} & {*webdriver.UNASKED}) == 2, f"by ports that browsers don't let a page ask {ports}")
+        for page, headers in ((False, "X: y"), (False, "Connection: Upgrade\r\nUpgrade: websocket"), (True, "Origin: null"), (True, "oRigin: http://localhost:1"),
+                              (True, "Sec-Fetch-Site: none"), (True, "Connection: Upgrade\r\nUpgrade: websocket\r\nOrigin: http://localhost:1")):
+            asked.clear()
+            with socket.create_connection(("127.0.0.1", ports[0]), 10) as s:
+                s.sendall(f"GET /x HTTP/1.1\r\nHost: x\r\n{headers}\r\n\r\n".encode())
+                with contextlib.suppress(OSError):
+                    while s.recv(999):
+                        pass
+            check(asked == ([] if page else ["/x"]), f"and {'nothing' if page else 'all'} that says {headers!r} {asked}")
+        with contextlib.ExitStack() as held:
+            for port in webdriver.UNASKED:
+                with contextlib.suppress(OSError):
+                    held.enter_context(socket.create_server(("127.0.0.1", port)))
+            said = ""
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/{uid}", timeout=10).close()
-            except OSError:
-                pass
-        check(asked == [f"/{os.getuid()}"], f"only its owner gets through to a lease {asked}")
+                lease.expose(1)
+            except session.SessionError as e:
+                said = str(e)
+        check("no port is free" in said and "6566" in said, f"or says that none is free: {said}")
     finally:
         os.killpg(proc.pid, signal.SIGKILL)
         for pid in Path(f"/proc/self/task/{os.getpid()}/children").read_text().split():
             os.kill(int(pid), signal.SIGKILL)
+
+
+def by_address():
+    """Whose driver a page could use is known from its address and browser, and nothing is asked."""
+    chrome, edge, firefox = ({"browserName": n} for n in ("chrome", "MicrosoftEdge", "firefox"))
+    here = ("localhost", "LocalHost.", "a.localhost", "a.localhost.", "127.0.0.1", "127.8.9.1", "127.1", "0x7f.1", "2130706433", "[::1]", "[0:0::1]", "[::ffff:127.0.0.1]", "0.0.0.0", socket.gethostname())
+    with mock.patch.object(webdriver, "ask") as ask:
+        for host, port, caps, want in (
+                *((h, 4444, chrome, True) for h in here), *((h, 6697, chrome, False) for h in here), ("localhost", 4444, edge, True), ("localhost", 6679, chrome, True),
+                ("localhost", None, chrome, True), ("localhost", 4444, {}, True), ("localhost", 4444, {"goog:chromeOptions": {}}, True),
+                ("localhost", 4444, firefox | {"ms:edgeOptions": {}}, True), ("localhost", 4444, firefox, False),
+                *((h, 4444, chrome, False) for h in ("192.0.2.7", "example.org", "localhost.example.org", "notlocalhost", "[2001:db8::1]"))):
+            why = webdriver.exposed(f"http://{host}{f':{port}' if port else ''}/x", caps)
+            if bool(why) != want or want and "6566" not in why:
+                return check(False, f"{host} {port} {caps}: {why}")
+        check(not ask.called, "a driver a page could use is known by its address and browser alone")
 
 
 def interrupted():
@@ -195,7 +231,7 @@ def web_ports():
 
 
 def main(tmp):
-    for test in (peers, peers_at_once, relayed, interrupted, web_ports,
+    for test in (peers, peers_at_once, relayed, by_address, interrupted, web_ports,
                  partial(held_meanwhile, tmp), partial(adb_view, tmp)):
         try:
             test()

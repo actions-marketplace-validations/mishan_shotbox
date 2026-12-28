@@ -40,13 +40,67 @@ A browser that's already running, on this machine or another, is a target too:
 ```toml
 [desk]
 kind = "webdriver"
-url = "http://localhost:4444"       # its driver's
+url = "http://localhost:6697"       # its driver's
 capabilities = { browserName = "firefox" }
+window = [1280, 800]                # its size, if it can be set
 ```
 
 Its lease keeps others off it, but starts and seals nothing, so what follows
 about networks and actions isn't true of it. With another machine's address,
 `--port` fails, as `localhost` isn't this machine there.
+
+Chrome's and Edge's drivers start programs for any web page on `localhost`, in
+any browser of yours, that asks them. So have such a driver listen on a port
+that browsers don't let a page ask: 6566, 6665 to 6669, 6697 or 10080. On this
+machine a target on another is refused, a `command` target's too, unless its
+`capabilities` name another browser. It's by the port you give: a tunnel to
+another machine's driver needs one of these too. Current geckodrivers refuse
+pages themselves, and old ones don't: use a current one.
+
+Node's `fetch` doesn't ask these ports either; its `http` module does.
+
+A walk ends the Chrome, Edge or Firefox it had the driver start on this machine,
+even if the walk or the driver is killed. It knows it by a word it adds to the
+browser's options, so `capabilities` must have those or a `browserName`. Start
+chromedriver with `DBUS_SESSION_BUS_ADDRESS=disabled:`, or its Chrome moves to a
+systemd scope of its own, which ending the driver's own unit or cgroup misses.
+
+One that a program of yours starts, such as a virtual machine:
+
+```toml
+[tablet]
+kind = "command"
+run = ["my-tablet", "up"]           # stays, and says how to drive it
+act = ["my-tablet", "act"]          # is given an action and its words
+actions = ["page", "touch", "swipe", "keys", "keyboard", "screenshot"]
+folder = "/home/me/tablet"          # where both run
+env = { TABLET = "small" }
+memory_gb = 4                       # refuse to start with less free (default 0)
+start_s = 600                       # how long run may take to say so (default 600)
+act_s = 120                         # and act to end (default 120)
+```
+
+`run` is given the ports to lend in `SHOTBOX_PORTS`. Its first line is a JSON
+object with `webdriver` and `capabilities`, once both work; Chrome's or Edge's
+driver has to be on one of the ports above. It and all it
+started are killed when the lease ends, and what an action leaves running when
+the action does. Nothing seals it.
+
+`shotbox walk` uses these actions where a target has `touch`, so that a finger
+and the target's own keyboard do what a person's would:
+
+| Action | |
+| --- | --- |
+| `page` | prints the screen's pixels left of the page and above it |
+| `touch X Y` | on the screen |
+| `swipe X Y X2 Y2` | |
+| `keys TEXT` | types it |
+| `keyboard` | prints `shown` or `hidden` |
+| `screenshot FILE` | the whole screen, a PNG |
+
+A secret is typed by WebDriver all the same, as an action's words can be read
+by any program on the machine, and so are a step's two taps with `again`. What
+was typed is read back: its letters and digits must be all that the field gained.
 
 ## A real phone or tablet
 
@@ -90,7 +144,7 @@ set to this machine's.
 
 ## Its network
 
-The phone reaches the ports it was given and nothing else: not this
+This is of the `android` kind; nothing seals the others. The phone reaches the ports it was given and nothing else: not this
 machine's others, the LAN or the internet. `--internet` lets it reach the
 web, ports 80 and 443, by an HTTP proxy that refuses this machine and its
 networks. What ignores the system's proxy, and IPv6, stay cut off. One way
@@ -98,7 +152,8 @@ in remains: a router may loop its own public address back, so the phone can
 reach what the router serves or forwards there on those two ports.
 
 Only your own programs can use the `webdriver` URL; other accounts' are cut
-off. The emulator, adb and chromedriver see no home folder, `/run/user` or
+off, and so is what a browser marks as a page's. It's on one of the ports
+above, so as many leases can be on as are free. The emulator, adb and chromedriver see no home folder, `/run/user` or
 `/tmp`, and write only to the lease's own files.
 
 ## Actions
@@ -113,4 +168,6 @@ off. The emulator, adb and chromedriver see no home folder, `/run/user` or
 | `permission allow`, `deny` | answers the question on screen; Chrome's, in English |
 | `screenshot FILE` | the whole screen, a PNG |
 
-An action a target doesn't support exits 77, for a test to skip by name.
+An action a target doesn't support, or a `command` target's own program that
+exits 77, exits 77, for a test to skip by name; `shotbox walk` shows the step as
+not tried, with what the program last said.

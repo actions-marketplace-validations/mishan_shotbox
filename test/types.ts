@@ -17,9 +17,9 @@
 import { chromium } from 'playwright';
 
 import { accessible, beforeAfter, checks, dress, film, frames, gif, launch, layout, mutated, pageErrors,
-         sealed, serve, shoot, steady, sweep, taps, until } from 'shotbox';
+         sealed, serve, shoot, spots, steady, sweep, taps, until } from 'shotbox';
 import type { BeforeAfter, Checks, Dressing, Finding, GifOptions, Launched, Layout, Recorder, Reel,
-              Seal, Shoot, Sweep, Tap, Taps } from 'shotbox';
+              Seal, Shoot, Spots, Sweep, Tap, Taps } from 'shotbox';
 import { serve as serveToo } from 'shotbox/serve';
 import { accessible as accessibleToo } from 'shotbox/a11y';
 import { checks as checksToo } from 'shotbox/check';
@@ -32,6 +32,7 @@ import { launch as launchToo } from 'shotbox/launch';
 import { layout as layoutToo } from 'shotbox/layout';
 import { mutated as mutatedToo } from 'shotbox/mutate';
 import { sealed as sealedToo } from 'shotbox/sealed';
+import { spots as spotsToo } from 'shotbox/spots';
 import { sweep as sweepToo } from 'shotbox/sweep';
 import { shoot as shootToo } from 'shotbox/shoot';
 import { beforeAfter as beforeAfterToo } from 'shotbox/before-after';
@@ -41,7 +42,7 @@ import type { FlowCheck, FlowCheckOptions, FlowPicture, Flows } from 'shotbox';
 import { checkFlow as checkFlowToo } from 'shotbox/flows';
 
 void [serveToo, accessibleToo, checksToo, dressToo, pageErrorsToo, filmToo, framesToo, gifToo,
-      launchToo, layoutToo, mutatedToo, sealedToo, sweepToo, shootToo, beforeAfterToo, tapsToo, checkFlowToo];
+      launchToo, layoutToo, mutatedToo, sealedToo, spotsToo, sweepToo, shootToo, beforeAfterToo, tapsToo, checkFlowToo];
 
 const picture: FlowPicture = { name: 'a', width: 390, theme: 'light', textSize: 100, failed: null, doubts: ['moving'] };
 const checking: FlowCheckOptions = { shots: [{ label: 'built', pictures: [picture] }], draft: true };
@@ -78,6 +79,10 @@ const laid: Layout = await layout(page, { touch: 44, kinds: ['cut', 'small'],
 const first: Finding | undefined = laid.findings[0];
 const where: number | undefined = first?.box?.x;
 await layout(page.mainFrame());
+
+const asked: Spots = await spots(page, { scroll: false, ignore: [{ selector: '.bio', kind: 'dead', reason: 'to select' }] });
+const across: number | undefined = asked.findings[0]?.spot?.x;
+await sweep(context, [], { spots: true, ignore: [{ selector: '.bio', kind: 'dead', reason: 'to select' }] });
 
 const swept: Sweep = await sweep(context, [{ name: 'home', url: '/', open: (p, view) => p.click(`#w${view.width}`) }],
                                  { widths: [320], themes: ['dark'], textSizes: [200], groups: { photo: 'img' }, known: 'k.json' });
@@ -134,6 +139,8 @@ void gif('a.webm', 'a.gif', { colors: '64' });
 void shoot(context, [], { out: 'a', mask: [{ selector: '.a' }] });
 // @ts-expect-error: an ignore says why
 void layout(page, { ignore: [{ selector: '.a', kind: 'cut' }] });
+// @ts-expect-error: a spot isn't cut
+void spots(page, { ignore: [{ selector: '.a', kind: 'cut', reason: 'no' }] });
 // @ts-expect-error: a locator can't be read at the click
 void taps(page, { target: 'a', answered: () => page.locator('b') });
 // @ts-expect-error: something has to be aimed at
