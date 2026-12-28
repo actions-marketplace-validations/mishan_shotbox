@@ -306,7 +306,9 @@ With `--json`, a window has its program's `pid` and `toolkit`
 `pid` and `quiet`. What the lint reads of a node is there too, where
 it isn't the default: `"drawn": false` for one that's showing but has
 no size (GTK 3's notebook tab, with its tabs hidden), or that went as
-it was read, and for a node in
+it was read; `"made_up": true` for a picture in a web page with no
+`alt`, whose name is Chromium's own (`To get missing image descriptions,
+open the context menu.`), which the lint takes for none; and for a node in
 a web page it could find wrong, its `dom` and `text` ([Web
 nodes](#web-nodes)).
 
@@ -374,7 +376,8 @@ node that takes the focus and has no name of its own is named by what
 labels it (a labelled-by relation, as GTK 3 has between a field and its
 mnemonic label), as a screen reader says it, in the tree too. A node
 that says it has no size (GTK 3's -1 by -1, for a notebook's tab with
-its tabs hidden) isn't drawn, and isn't linted:
+its tabs hidden) isn't drawn, and isn't linted, but in a web page it is,
+as Firefox says that of a control that has no size:
 
 | A node with no name that's | Why it's a problem |
 |---|---|
