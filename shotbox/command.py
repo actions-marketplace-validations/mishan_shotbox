@@ -36,6 +36,8 @@ class Command:
     def start(self, lease):
         ports = " ".join(map(str, lease.asked["ports"]))
         self.how["env"]["SHOTBOX_PORTS"] = ports
+        if lease.asked["proxy"]:
+            self.how["env"]["SHOTBOX_PROXY"] = str(lease.asked["proxy"])
         proc = subprocess.Popen(self.run, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors="replace", **self.how)
         said = []
         reader = threading.Thread(target=lambda: said.append(proc.stdout.readline()), daemon=True)
@@ -52,6 +54,8 @@ class Command:
             raise SessionError(f"{self.run[0]} said {line.strip()[:200]!r}, not how to drive it") from None
         if why := exposed(info["webdriver"], info["capabilities"]):
             raise SessionError(why)
+        if (port := lease.asked["proxy"]) and info.get("proxy") != port:
+            raise SessionError(f'{self.run[0]} didn\'t say that its browser goes by the proxy: with SHOTBOX_PROXY set, what it says needs "proxy": {port}')
         # What else it says goes to the log: unread, it would stop the program.
         threading.Thread(target=shutil.copyfileobj, args=(proc.stdout, sys.stdout), daemon=True).start()
         return info

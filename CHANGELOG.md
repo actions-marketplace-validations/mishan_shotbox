@@ -38,6 +38,16 @@
 
 ### Added
 
+- A target of the kind `browser` is one of this machine's, in a sealed session
+  that reaches only the ports it's lent; `target found` prints those that can
+  be driven, and `target --config FILE` takes the targets from another file.
+- `shotbox.lent()` lends a script a target's browser, and `target list --json`
+  is for programs.
+- `target up --proxy N` has a target's browser go by a proxy of yours, or fails.
+- `walk` takes `--config`, `--port`, `--proxy`; `--lacks`, by which a step with
+  `needs` isn't tried where they're lacking; and `--findings`, for its
+  page: a critical or major one makes it exit 1.
+- A broken step whose driver gives its reason on a second line tells that too.
 - `layout` and `sweep` find an icon button's icon, or the edge of a field,
   check box or switch, with less than 3:1 contrast (WCAG 1.4.11): kind
   `faint` ([node.md](docs/node.md#layout)).
