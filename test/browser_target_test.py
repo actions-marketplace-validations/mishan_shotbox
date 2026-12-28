@@ -5,6 +5,7 @@ test/browser_target_test.py."""
 
 import contextlib
 import http.server
+import importlib.util
 import io
 import json
 import os
@@ -97,7 +98,10 @@ def reaches(tmp, name, driver):
         got_ = [[said.get(host + str(p)) for host in ("localhost", "127.0.0.1")] for p in ports]
         check(got_ == [["answered"] * 2, ["refused"] * 2, ["refused"] * 2] and not other.asked and not ran.exists(),
               f"{name}: it reaches that port, not another, nor its driver {got_} {other.asked} {ran.exists()}")
-        check(not page.socket or page.socket.count("/session/") == 1 and page_listens(page), f"{name}: its console is heard {page.deaf}")
+        if page.socket and not importlib.util.find_spec("websockets"):
+            print(f"skip  {name}: its console is heard: no websockets")
+        else:
+            check(not page.socket or page.socket.count("/session/") == 1 and page_listens(page), f"{name}: its console is heard {page.deaf}")
     check(json.loads(target("list", "--json", "--config", config)[1])[0]["why_not"] is None, f"{name}: and it ends with the block")
 
 
