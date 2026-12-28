@@ -427,7 +427,7 @@ def told(tmp):
     path.mkdir()
     with mock.patch.dict(os.environ, {"PATH": str(path)}):
         check(browser.found()[0] == {} and "no Chrome" in browser.chrome_lacks(), "no browser here")
-        program(path / "chromium", "echo Chromium 159.0.1.2 built")
+        program(path / "google-chrome", "echo Google Chrome 159.0.1.2 built")
         why = browser.chrome_lacks()
         check(all(w in why for w in ("no chromedriver", "159.0.1.2", "https://")), f"its driver is missing: {why}")
         program(path / "chromedriver", "echo 'ChromeDriver 158.0.9.9 (x)'")
