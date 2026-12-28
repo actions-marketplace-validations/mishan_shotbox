@@ -1257,8 +1257,8 @@ printf 'click 1 1 --hold 10 &\n0.2 wait window nope --timeout 0.3 --failed %s\n'
 printf 'wait window nope --timeout 0.3 &\n10 park\n' > "$tmp/play-behind"
 "$sb" run --env WORD=hello -- sh -c "'$here/window.py' entry '$tmp/entry.log' &
   '$sb' play '$tmp/play' && sleep 0.3 && ! '$sb' play '$tmp/play-unset' 2> '$tmp/play.err' &&
-  for f in fails behind; do s=\$(date +%s%N) && ! '$sb' play '$tmp/play-'\$f 2>> '$tmp/play.err' &&
-    echo \$(((\$(date +%s%N) - s) / 1000000)) >> '$tmp/play.ms' || exit 1; done" \
+  for f in fails behind; do s=\$('$here/ms.sh') && ! '$sb' play '$tmp/play-'\$f 2>> '$tmp/play.err' &&
+    echo \$((\$('$here/ms.sh') - s)) >> '$tmp/play.ms' || exit 1; done" \
   && [ "$(cat "$tmp/entry.log")" = 'hello#${WORD}' ] \
   && grep -qx "shotbox: $tmp/play-unset:2: \${NOPE} isn't set" "$tmp/play.err" \
   && grep -q "^shotbox: $tmp/play-fails:2: gave up waiting .*; the screen then: $tmp/play-failed.png$" "$tmp/play.err" \
@@ -1275,10 +1275,10 @@ pl=play$$
 "$sb" spawn --session "$pl" -- "$here/held.py" held "$tmp/play-held.log" >/dev/null
 "$sb" --session "$pl" wait window held --timeout 10
 command -v ffmpeg >/dev/null && rec="record '$tmp/play.mp4' --seconds 4 &" || rec=
-s=$(date +%s%N)
+s=$("$here/ms.sh")
 printf '%s\n' "click 50 50 --window held" "$rec" "1 key a" "+0.5 key b" "2.5 key e &" \
   "wait line --from-start '^press e ' '$tmp/play-held.log'" "+0.5 key \${KEY}" "3.5 key d" \
-  | "$sb" --session "$pl" play - > /dev/null && ms=$((($(date +%s%N) - s) / 1000000)) || ms=
+  | "$sb" --session "$pl" play - > /dev/null && ms=$(($("$here/ms.sh") - s)) || ms=
 "$sb" stop "$pl" >/dev/null
 got=$(awk '$1 == "press" { t[$2] = $3 } END { b = t["b"] - t["a"]; c = t["c"] - t["e"]
   d = t["d"] - t["a"]; printf "%.3f %.3f %.3f", b, c, d
@@ -1949,8 +1949,8 @@ timed() {
   "$here/gtk4_window.py" & app=$!
   "$sb" wait node Save >/dev/null || { echo "9999 0 no window" >> "$out"; return; }
   kill -STOP $app
-  s=$(date +%s%N); "$@" > "$out.got" 2>&1; st=$?
-  echo "$(( ($(date +%s%N) - s) / 1000000 )) $st $app $*: $(tail -1 "$out.got")" >> "$out"
+  s=$("$here/ms.sh"); "$@" > "$out.got" 2>&1; st=$?
+  echo "$(($("$here/ms.sh") - s)) $st $app $*: $(tail -1 "$out.got")" >> "$out"
 }
 speak=$(command -v orca >/dev/null && echo "a11y speak")
 for w in "" gtk4-old; do
@@ -2012,8 +2012,8 @@ cut() {   # NAME COMMAND...: a fresh trap ($focused), its tree saved, armed, the
     || { echo "$1 99999 0 0 0" >> "$out"; return; }
   kill -USR1 $app; sleep 0.2
   name=$1; shift
-  s=$(date +%s%N); "$@" > "$out.$name" 2>&1; st=$?
-  echo "$name $(( ($(date +%s%N) - s) / 1000000 )) $st $app $(grep -c stopped "$out.log")" >> "$out"
+  s=$("$here/ms.sh"); "$@" > "$out.$name" 2>&1; st=$?
+  echo "$name $(($("$here/ms.sh") - s)) $st $app $(grep -c stopped "$out.log")" >> "$out"
 }
 cut tree "$sb" a11y tree --timeout 3
 cut lint "$sb" a11y lint --timeout 3
@@ -2153,13 +2153,13 @@ END
   "$sb" wait window $w >/dev/null
   [ $how = calm ] || kill -USR1 $app
   [ $t = 1 ] || { "$sb" wait stable >/dev/null; echo "$(date +%s.%N) stable" >> "$log"; }
-  s=$(date +%s%N)
+  s=$("$here/ms.sh")
   case $how in
     py) PYTHONPATH="$here/.." python3 -c "import shotbox; print(shotbox.Screen().wait_idle(timeout=$t))" ;;
     pick) "$sb" wait idle --timeout $t --window 'plain|gtk4-block' ;;
     *) "$sb" wait idle --timeout $t ;;
   esac > "$log.out" 2>&1
-  echo "$(date +%s.%N) idle $? $(( ($(date +%s%N) - s) / 1000000 )) $app $(tail -1 "$log.out")" >> "$log"
+  echo "$(date +%s.%N) idle $? $(($("$here/ms.sh") - s)) $app $(tail -1 "$log.out")" >> "$log"
   kill $app $msg; wait $app
 done
 echo end >> "$out"

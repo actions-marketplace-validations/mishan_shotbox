@@ -11,9 +11,9 @@ writing to LOG when each starts and ends. `fake LOG KIT WHAT SECONDS` is a
 window whose program is on the accessibility bus as AccessKit's are, by
 toolkit KIT, answering it from a thread of its own; on SIGUSR1, its main
 thread is busy for SECONDS (WHAT main), or its bus thread is (bus), or
-that, then it leaves the bus (leave). `empty` is a window, gtk4-empty, of a
-button and below it a group named Nothing with nothing in it, 0 pixels
-tall. `themed` is a window, gtk4-themed, of buttons Ok, Apply and
+that from when it's next asked, then it leaves the bus (leave). `empty`
+is a window, gtk4-empty, of a button and below it a group named Nothing
+with nothing in it, 0 pixels tall. `themed` is a window, gtk4-themed, of buttons Ok, Apply and
 Cancel in the default theme, none focusable, in a box padded 12 px."""
 
 import os
@@ -140,11 +140,17 @@ def block(app):
 def fake(app):
     kit, what, seconds = sys.argv[3], sys.argv[4], float(sys.argv[5])
     root, ctx, bus = "/org/a11y/atspi/accessible/root", GLib.MainContext(), []
-    ready = threading.Event()
+    ready, leaving = threading.Event(), threading.Event()
     node = Gio.DBusNodeInfo.new_for_xml(
         '<node><interface name="org.a11y.atspi.Application"><property name="ToolkitName" '
         'type="s" access="read"/></interface><interface name="org.a11y.atspi.Accessible">'
         '<property name="ChildCount" type="i" access="read"/></interface></node>')
+
+    def answer(*asked):
+        if leaving.is_set():
+            leaving.clear()
+            busy()
+        return GLib.Variant("s", kit) if asked[4] == "ToolkitName" else GLib.Variant("i", 0)
 
     def serve():
         # Its calls are dispatched in this thread, as the context's.
@@ -153,8 +159,7 @@ def fake(app):
             os.environ["AT_SPI_BUS_ADDRESS"], Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
             | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
         for iface in node.interfaces:
-            conn.register_object(root, iface, None, lambda *a: GLib.Variant(
-                "s", kit) if a[4] == "ToolkitName" else GLib.Variant("i", 0), None)
+            conn.register_object(root, iface, None, answer, None)
         conn.call_sync("org.a11y.atspi.Registry", root, "org.a11y.atspi.Socket", "Embed",
                        GLib.Variant("((so))", ((conn.get_unique_name(), root),)), None,
                        Gio.DBusCallFlags.NONE, -1, None)
@@ -173,7 +178,8 @@ def fake(app):
     threading.Thread(target=serve, daemon=True).start()
     # On the bus before its window shows, which is all a test waits for.
     ready.wait()
-    on_usr1(busy if what == "main" else lambda: ctx.invoke_full(GLib.PRIORITY_DEFAULT, busy))
+    # Left on a timer, it could be gone before a slow wait first asks it.
+    on_usr1(busy if what == "main" else leaving.set if what == "leave" else lambda: ctx.invoke_full(GLib.PRIORITY_DEFAULT, busy))
     Gtk.ApplicationWindow(application=app, title="fake", child=Gtk.Label(label="Fake")).present()
 
 
