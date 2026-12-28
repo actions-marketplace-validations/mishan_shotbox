@@ -148,6 +148,11 @@
 
 ### Fixed
 
+- `a11y lint` missed pictures with no `alt` in a web page: Chromium names
+  the main one itself (`To get missing image descriptions, open the context
+  menu.`). In Firefox it could miss any node with no name: Firefox says
+  the first one asked about, and a control with no size, is -1 by -1,
+  which was taken for not drawn.
 - `term` gives its program `TERM=xterm-256color`, which its terminal is,
   not the `TERM` shotbox was started with: from GNU screen, say, programs
   drew with 8 colors. `--shoot` with `--env TERM=NAME` or `--pass TERM`

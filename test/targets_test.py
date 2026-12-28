@@ -185,7 +185,12 @@ def relayed():
 def by_address():
     """Whose driver a page could use is known from its address and browser, and nothing is asked."""
     chrome, edge, firefox = ({"browserName": n} for n in ("chrome", "MicrosoftEdge", "firefox"))
-    here = ("localhost", "LocalHost.", "a.localhost", "a.localhost.", "127.0.0.1", "127.8.9.1", "127.1", "0x7f.1", "2130706433", "[::1]", "[0:0::1]", "[::ffff:127.0.0.1]", "0.0.0.0", socket.gethostname())
+    here = ("localhost", "LocalHost.", "a.localhost", "a.localhost.", "127.0.0.1", "127.8.9.1", "127.1", "0x7f.1", "2130706433", "[::ffff:127.0.0.1]", "0.0.0.0", socket.gethostname())
+    try:
+        with socket.create_server(("::1", 0), family=socket.AF_INET6):
+            here += "[::1]", "[0:0::1]"
+    except OSError:
+        print("skip  a driver's address as ::1: this machine doesn't have it")
     with mock.patch.object(webdriver, "ask") as ask:
         for host, port, caps, want in (
                 *((h, 4444, chrome, True) for h in here), *((h, 6697, chrome, False) for h in here), ("localhost", 4444, edge, True), ("localhost", 6679, chrome, True),

@@ -675,3 +675,90 @@ test('Firefox on an --a11y session: a check box inside its <label> clicked by it
         await fs.rm(dir, { recursive: true, force: true });
     }
 });
+
+/* Chromium names one itself, and Firefox says the first thing asked about has
+   no size. */
+for (const [name, no, start] of [
+    ['Chromium', why, `"${chromium?.executablePath()}" --no-sandbox --no-first-run --user-data-dir="$1/profile" --app=`],
+    ['Firefox', spawnSync('sh', ['-c', 'command -v firefox']).status && 'no Firefox',
+     'firefox --kiosk --new-instance --profile "$1/profile" '],
+])
+{
+    test(`${name} on an --a11y session: lint finds a picture with no alt, and lets one with it be`,
+         { skip: no || atspi() }, async () =>
+    {
+        const shotbox = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'bin', 'shotbox');
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-'));
+        const src = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22200%22 height=%22200%22/%3E';
+
+        await fs.writeFile(path.join(dir, 'page.html'), `<title>a11y-alt</title><h1>Pictures</h1>
+            <img id="none" src="${src}"><img alt="A cat" src="${src}">`);
+        try
+        {
+            const got = spawnSync(shotbox, ['run', '--a11y', '--', 'sh', '-c', `
+                mkdir "$1/profile"
+                ${start}"file://$1/page.html" >/dev/null 2>&1 &
+                "$0" wait node '^A cat$' --window 'a11y-alt.*' --timeout 60 >/dev/null
+                "$0" a11y lint --window 'a11y-alt.*'
+                st=$?
+                "$0" a11y tree --json --window 'a11y-alt.*' > "$1/tree.json"
+                "$0" a11y diff "$1/tree.json" --window 'a11y-alt.*' >&2
+                [ $? -lt 2 ] && echo compared >&2
+                kill $!; exit $st`, shotbox, dir], { encoding: 'utf8' });
+
+            assert.match(got.stdout, /^\S.*\/image\[\d+\]: image with no name .*  <- img#none\n$/, got.stderr);
+            assert.equal(got.status, 1);
+            /* Nor does it change between a saved tree and the live one. */
+            assert.match(got.stderr, /^compared$/m);
+            assert.doesNotMatch(got.stderr, /image/);
+            const from = spawnSync(shotbox, ['a11y', 'lint', '--from', path.join(dir, 'tree.json')], { encoding: 'utf8' });
+
+            assert.deepEqual([from.status, from.stdout], [1, got.stdout]);
+        }
+        finally
+        {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+}
+
+test('a11y lint of a page whose browser hangs once its tree is read: not all checked, and it waits once',
+     { skip: why || atspi() }, async () =>
+{
+    const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-'));
+
+    await fs.writeFile(path.join(dir, 'page.html'), '<title>a11y-hung</title>' + Array.from({ length: 20 }, (_, i) =>
+        `<img alt="Cat ${i}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="20" height="20">`).join(''));
+    await fs.writeFile(path.join(dir, 'hang.py'), `
+import json, os, signal, time
+from shotbox import a11y
+nodes = a11y.tree("a11y-hung.*", 30)
+pid = nodes[0]._top.get_process_id()
+os.kill(pid, signal.SIGSTOP)
+start = time.monotonic()
+try:
+    problems = a11y.lint(a11y.for_lint(a11y.atspi(), nodes))
+finally:
+    os.kill(pid, signal.SIGCONT)
+print(json.dumps([sum(n.role == "image" for n in nodes), len(problems), pid in a11y.CUT, time.monotonic() - start]))
+`);
+    try
+    {
+        const got = spawnSync(path.join(root, 'bin/shotbox'), ['run', '--a11y', '--env', `PYTHONPATH=${root}`, '--', 'sh', '-c', `
+            "$2" --no-sandbox --no-first-run --user-data-dir="$1/profile" --app="file://$1/page.html" >/dev/null 2>&1 &
+            "$0" wait node '^Cat 19$' --window 'a11y-hung.*' --timeout 60 >/dev/null; python3 "$1/hang.py"
+            st=$?; kill $!; exit $st`, path.join(root, 'bin/shotbox'), dir, chromium.executablePath()], { encoding: 'utf8' });
+
+        assert.equal(got.status, 0, got.stderr);
+        const [images, problems, noticed, took] = JSON.parse(got.stdout);
+
+        assert.deepEqual([images, problems, noticed], [20, 0, true]);
+        /* libatspi gives a program that just started 15 s; one wait a picture would be over a minute. */
+        assert.ok(took < 45, `${took} s`);
+    }
+    finally
+    {
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});

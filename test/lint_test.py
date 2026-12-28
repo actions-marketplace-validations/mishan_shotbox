@@ -45,6 +45,10 @@ for case, nodes, args, want in [
      (1, ["frame/button[0]: button with no name"])),
     ("an unnamed push button, as libatspi before 2.54 says", [W, node("frame/push button[0]", "push button")],
      [], (1, ["frame/push button[0]: push button with no name"])),
+    ("a picture whose name its browser made up", WEB + [
+        node("frame/document web[0]/image[0]", "image", "To get missing", made_up=True)], [],
+     (1, ["frame/document web[0]/image[0]: image with no name (a decorative one should be role presentation, "
+          "which leaves it out)"])),
     ("a named button", [W, node("frame/button[0]", "button", "Save")], [], (0, [])),
     ("an unnamed image", [W, node("frame/image[0]", "image")], [],
      (1, ["frame/image[0]: image with no name (a decorative one should be role presentation, "
