@@ -1114,7 +1114,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
         const lines = borders(i.s).map((c) => seen(c, i.el, from));
         const round = lines.length || rings.length || filled(i.s) ? seen(CLEAR, out, from) : null;
         const plate = lines.length || filled(i.s) ? seen(CLEAR, i.el, from) : null;
-        return { lines: [...lines.flatMap((c) => [[c, round], [c, plate]]), ...rings.map((c) => [seen(c, out, from), round]),
+        return { lines: [...lines.flatMap((c) => [[c, round], [c, plate]]), ...rings.map((c) => [seen(thin(c, +i.s.opacity), out, from), round]),
                          ...pseudos(i.el).flatMap((q) => [...borders(q), ...filled(q) ? [q.backgroundImage === 'none' ? rgba(q.backgroundColor) : null] : []]
                              .flatMap((c) => { const line = seen(c && thin(c, +q.opacity), i.el, from); return [[line, seen(CLEAR, i.el, from)], [line, seen(CLEAR, out, from)]]; }))],
                  fill: filled(i.s) ? [[plate, round]] : [] };
@@ -1132,18 +1132,20 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
         return [of, ...of.querySelectorAll('*')].filter((e) => is(e, SHAPES)).flatMap((e) => ['fill', 'stroke'].flatMap((k) =>
         {
             /* Its own is one it's given, or one its parent hasn't. */
-            let v = css(el)[k], o = +css(e)[`${k}Opacity`], set = false;
+            const clear = `${k}Opacity`;
+            let v = css(el)[k], o = 1, set = false, given = false;
             for (let a = e; a; a = a === of ? null : parentOf(a))
             {
                 const mine = css(a)[k], said = (a.style?.[k] || a.getAttribute(k) || '').toLowerCase();
                 o *= css(a).opacity;
+                given ||= a.style?.[clear] || a.hasAttribute(`${k}-opacity`) || css(a)[clear] !== css(parentOf(a) ?? a)[clear];
                 if (set || said === 'inherit' || !said && mine === css(parentOf(a) ?? a)[k])
                     continue;
                 set = true;
                 /* In a rule, currentColor can't be told from the same color. */
                 v = said === 'currentcolor' ? color : !said && mine === css(a).color && mine !== color ? 'url' : mine;
             }
-            return v === 'none' ? [] : /^(url|context)/.test(v) ? [null] : [thin(rgba(v), o)];
+            return v === 'none' ? [] : /^(url|context)/.test(v) ? [null] : [thin(rgba(v), o * css(given ? e : el)[clear])];
         }));
     };
     const shapeInks = (i) =>
@@ -1163,20 +1165,20 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
         if (el.ownerSVGElement)
             return el.localName === 'image' ? [[null, null]]
                 : is(el, SHAPES) && (wide(i.r) || high(i.r)) && !el.closest('defs, clipPath, mask, symbol, pattern, marker')
-                    ? shapeInks(i).filter((c) => !c || c[3]).map((c) => on(c, el, i)) : [];
+                    ? shapeInks(i).filter((c) => !c || c[3]).map((c) => [...on(c, el, i), i.r]) : [];
         if (!some(i.r))
             return [];
         if (is(el, 'img, canvas, video, object, embed, iframe'))
             return [[null, null]];
         return [
-            ...masked(s) ? [on(thin(rgba(s.backgroundColor), +s.opacity), up(el), i)]
+            ...masked(s) ? [[...on(thin(rgba(s.backgroundColor), +s.opacity), up(el), i), i.r]]
                 : s.backgroundImage !== 'none' ? [[null, null]] : [],
-            ...(glyphs.get(el) ?? []).map((c) => on(c, el, i)),
+            ...(glyphs.get(el) ?? []).map((c) => [...on(c, el, i), i.r]),
             ...pseudos(el).flatMap((q) => (masked(q) ? [rgba(q.backgroundColor)] : /^url/.test(q.content) ? [null]
                 : !quote(q) ? [rgba(q.color)] : q.backgroundImage === 'none'
                     ? [...filled(q) ? [rgba(q.backgroundColor)] : [], ...borders(q)] : [null])
                 .map((c) => c && thin(c, +q.opacity)))
-                .filter((c) => !c || c[3]).map((c) => on(c, el, i)),
+                .filter((c) => !c || c[3]).map((c) => [...on(c, el, i), i.r]),
         ];
     });
     /* Words say what a control is; a cross, or a letter of an icon font, is
@@ -1235,9 +1237,11 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
                 continue;
             /* Thin bars make an icon too; anything bigger may be a swatch. */
             const drawn = drawnIn([c, ...inner]).concat(inner.filter((i) => !i.el.ownerSVGElement && !i.el.childElementCount
-                && Math.min(wide(i.r), high(i.r)) <= 8 && !masked(i.s) && i.s.backgroundImage === 'none').flatMap(allEdges));
-            const inks = [...new Map(drawn.flatMap(([a]) => a ? [[hex(a), a]] : [])).values()];
-            judge(c.el, c.r, 'icon', drawn.concat(inks.flatMap((a, n) => inks.slice(n + 1).map((b) => [a, b]))));
+                && Math.min(wide(i.r), high(i.r)) <= 8 && !masked(i.s) && i.s.backgroundImage === 'none').flatMap((i) => allEdges(i).map(([a, b]) => [a, b, i.r])));
+            /* Two parts mark each other out only where they meet. */
+            const inks = drawn.filter(([a]) => a);
+            judge(c.el, c.r, 'icon', drawn.concat(inks.flatMap(([a,, r], n) => inks.slice(n + 1).flatMap(([b,, q]) =>
+                a.some((v, k) => v !== b[k]) && r.l <= q.r + 1 && q.l <= r.r + 1 && r.t <= q.b + 1 && q.t <= r.b + 1 ? [[a, b]] : []))));
         }
     }
     /* A check box or switch drawn in the label of its own, which is out of sight. */
@@ -1247,7 +1251,7 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
         if (at.has(el) || el.disabled)
             continue;
         const labels = [...el.labels ?? []].flatMap((l) => at.get(l) ?? []);
-        const i = labels.flatMap((l) => inIt(l.el)).find((n) => live({ ...n, quiet: n.el.inert }) && !n.off && !n.el.ownerSVGElement
+        const i = labels.flatMap((l) => inIt(l.el)).find((n) => live({ ...n, quiet: closest(n.el, '[inert]') }) && !n.off && !n.el.ownerSVGElement
             && some(n.r, 7) && wide(n.r) <= 72 && high(n.r) <= 48 && !wordy(n.el));
         if (i)
             judge(i.el, i.r, 'edge', drawnBox(i).concat(labels.flatMap(allEdges)));
