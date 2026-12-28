@@ -49,9 +49,10 @@ export const eyes = () =>
     const seen = new Map();
     /* Whoever else looks at this page, or a frame, has paused the same. */
     const endless = window[Symbol.for('shotbox: endless')] ??= new Set();
-    /* Not in their style, which the page may look at. */
+    /* Not in their style, which the page may look at. What's important in a
+       layer wins over what's important outside one. */
     const loose = new CSSStyleSheet();
-    loose.replaceSync('html, body { scroll-snap-type: none !important }');
+    loose.replaceSync('@layer { html, body { scroll-snap-type: none !important } }');
     const note = () =>
     {
         for (const e of here())

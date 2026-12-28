@@ -81,15 +81,19 @@ export async function beforeAfter (browser, before, after, {
         /* The picture of a whole page has a bar at the window's foot across its
            middle. What's under it is in the window's pictures, and the bar at the
            page's end in the last: put there, it covers nothing between. */
-        const uncovered = async ({ dir, windows }, png) =>
+        const uncovered = async ({ dir, windows }, png, masks) =>
         {
             const all = windows.filter((w) => !w.x && !w.part), foot = Math.max(...all.map((w) => w.foot).filter((n) => n <= a.height / 2));
             const top = a.height - foot, last = all.reduce((p, q) => q.y > p.y ? q : p), over = all.find((w) => w.y + w.top <= top && w.y + a.height - w.foot >= top + foot);
             if (!(foot > 0) || !over)
-                return png;
-            const patches = [[over, top - over.y, top], [last, top, last.y + top]].map(async ([w, y, to]) =>
-                ({ png: (await fs.readFile(path.join(dir, w.file))).toString('base64'), y, to, height: foot }));
-            return Buffer.from(await ask(patched, { png: png.toString('base64'), patches: await Promise.all(patches) }), 'base64');
+                return { png, masks };
+            const moved = [[over, top - over.y, top], [last, top, last.y + top]];
+            const patches = moved.map(async ([w, y, to]) => ({ png: (await fs.readFile(path.join(dir, w.file))).toString('base64'), y, to, height: foot }));
+            /* What's masked goes with its pixels. */
+            const rows = (all, from, end, to) => all.map((m) => ({ ...m, y: Math.max(m.y, from) + to - from, height: Math.min(m.y + m.height, end) - Math.max(m.y, from) })).filter((m) => m.height > 0);
+            for (const [w, y, to] of moved)
+                masks = [...rows(masks, 0, to, 0), ...rows(masks, to + foot, Infinity, to + foot), ...rows(w.boxes.flat(), y, y + foot, to)];
+            return { png: Buffer.from(await ask(patched, { png: png.toString('base64'), patches: await Promise.all(patches) }), 'base64'), masks };
         };
         let shown = await both(sides.map((v) => v?.file)), stop = null;
         const boxes = sides.map((v) => (v?.masks ?? []).flatMap((m) => m.boxes ?? [])), found = await against(shown, boxes);
@@ -111,8 +115,8 @@ export async function beforeAfter (browser, before, after, {
         }
         else if (found.pixels)
         {
-            const pngs = await Promise.all(sides.map((v, s) => uncovered(v, shown.pngs[s]).catch(() => shown.pngs[s]))), sizes = shown.sizes;
-            const pair = { pngs, sizes, alike: pngs[0].equals(pngs[1]) }, its = await against(pair, boxes);
+            const clear = await Promise.all(sides.map((v, s) => uncovered(v, shown.pngs[s], boxes[s]).catch(() => ({ png: shown.pngs[s], masks: boxes[s] })))), sizes = shown.sizes;
+            const pngs = clear.map((v) => v.png), pair = { pngs, sizes, alike: pngs[0].equals(pngs[1]) }, its = await against(pair, clear.map((v) => v.masks));
             /* The page is changed by its own picture; this is only where. */
             if (its.pixels)
                 [shown, most] = [pair, its];

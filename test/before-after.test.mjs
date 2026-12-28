@@ -110,6 +110,25 @@ test('compare: every pixel that differs is in a place, and the same picture has 
     await page.close();
 });
 
+test('compare: empty rows are only those empty to the end of a wider page, and count for no more than they are', async () =>
+{
+    const page = await browser.newPage();
+    const [narrow, longer, wide] = await page.evaluate(() => Promise.all([[390, 600], [390, 608], [780, 800, 500, 700]].map(async ([width, height, x, y]) =>
+    {
+        const at = new OffscreenCanvas(width, height).getContext('2d');
+        at.fillStyle = '#fff';
+        at.fillRect(0, 0, width, height);
+        at.fillStyle = 'teal';
+        at.fillRect(x ?? 0, y ?? 0, 20, 20);
+        return btoa(String.fromCharCode(...new Uint8Array(await (await at.canvas.convertToBlob()).arrayBuffer())));
+    })));
+    const against = (after) => page.evaluate(compare, { before: { png: narrow, masks: [] }, after: { png: after, masks: [] }, most: 99 });
+    const { places } = await against(wide), more = await against(longer);
+    await page.close();
+    assert.ok(places.some((p) => p.x <= 500 && p.x + p.width >= 520 && p.after.y <= 700 && p.after.y + p.after.height >= 720), JSON.stringify(places));
+    assert.deepEqual([more.pixels, more.places.map((p) => p.pixels)], [3120, [3120]]);
+});
+
 test('before-after: empty rows that only one side has stretch no mark, and are one where nothing else is near', async () =>
 {
     const foot = (size) => `<i style="display:block;width:${size}px;height:9px;background:teal"></i>`, gap = (n) => `<div style="height:${n}px"></div>`;
@@ -140,6 +159,13 @@ test('before-after: what a bar at the foot covers in the whole page is shown and
         assert.ok(at(name).length === 2 && Math.abs(at(name)[1] - 860) <= 24, JSON.stringify([name, at(name)]));
     assert.equal(at('longer').length, 1, JSON.stringify(at('longer')));
     assert.ok(at('renamed').length === 2 && at('renamed')[1] > 1500, `the bar itself, once, at the end: ${JSON.stringify(at('renamed'))}`);
+});
+
+test('before-after: what\'s masked in a bar at the foot is masked where the bar is shown', async () =>
+{
+    const site = (first, who) => ({ a: `<h1>${first}</h1>${words(60)}<div style="height:60px"></div>${bar('bottom:0').replace('Home', `<b class="who" style="float:left">${who}</b>`)}` });
+    const { changed } = await both(site('one', 'Al'), site('two', 'Alexandra'), { mask: [{ selector: '.who', reason: 'who is on' }] });
+    assert.deepEqual(changed.map((v) => v.places.map(({ after }) => after.y < 100)), [[true]], JSON.stringify(changed[0]?.places));
 });
 
 test('before-after: a page isn\'t altered for its pictures: what it sees of itself, and its own animations, are as they were', async () =>

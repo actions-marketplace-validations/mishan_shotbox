@@ -58,6 +58,8 @@ export const compare = async ({ before, after, most, cut = false }) =>
     }));
     /* The page's own background: most of its rows of one color are that. */
     const [ground] = [...plain].reduce((p, q) => q[1] > p[1] ? q : p, [null, 0]);
+    /* To its end, where that page is the wider one. */
+    const blank = (page, hashes, y) => hashes[y] === ground && page.data.subarray(y * width + shared, y * width + page.width).every((v) => v === page.data[y * width]);
     const once = (list) =>
     {
         const at = new Map();
@@ -166,7 +168,7 @@ export const compare = async ({ before, after, most, cut = false }) =>
         let pixels = 0, half = null;
         for (const [n, [y, z]] of rows.entries())
         {
-            const side = y >= 0 && z >= 0 || (y < 0 ? hb[z] : ha[y]) !== ground ? (y >= 0) | (z >= 0) << 1 : 0;
+            const side = y >= 0 && z >= 0 || !(y < 0 ? blank(b, hb, z) : blank(a, ha, y)) ? (y >= 0) | (z >= 0) << 1 : 0;
             if (!side && !skip(n))
             {
                 empty[n / CELL | 0]++;
@@ -193,7 +195,7 @@ export const compare = async ({ before, after, most, cut = false }) =>
         }
         return { rows, cells, drawn, sides, empty, pixels, half };
     };
-    let found = count(rows, rounded), rounding = [...rows.keys()].filter((n) => rounded(n) && (rows[n][0] < 0 ? hb[rows[n][1]] : ha[rows[n][0]]) !== ground);
+    let found = count(rows, rounded), rounding = [...rows.keys()].filter((n) => rounded(n) && !(rows[n][0] < 0 ? blank(b, hb, rows[n][1]) : blank(a, ha, rows[n][0])));
     /* With nothing else, a pixel more is the change. */
     if (!found.pixels)
         [found, rounding] = [count(rows, () => false), []];
@@ -208,7 +210,9 @@ export const compare = async ({ before, after, most, cut = false }) =>
     /* Background between two parts of what's in only one is a part of it too.
        Other such rows are told by the place they're next to, and are none of
        its size. */
-    empty.forEach((n, line) => sides[line] || cells.fill(n * CELL, line * across, (line + 1) * across));
+    for (let c = 0; c < cells.length; c++)
+        if (!sides[c / across | 0])
+            cells[c] = empty[c / across | 0] * Math.min(CELL, width - c % across * CELL);
     for (let n = 0, from = 0; n < sides.length; n++)
         if (sides[n])
         {
