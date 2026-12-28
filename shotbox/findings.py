@@ -53,7 +53,7 @@ LOOK = {"see": PLACES, "gone": PLACES, "has": FAULT, "no": FAULT}
 LOOKS = (lambda v: v and all(isinstance(one, dict) for one in each(v)), "a look, { see = ... }, or a list of them")
 REPLAY = {"right": LOOKS, "wrong": LOOKS, "step": (lambda v: isinstance(v, list) and v, "[[finding.replay.step]] tables"),
           "look": (words, "a question, for whoever looks at the pictures")}
-OF_WALKS = ("full", "only", "apart", "away")
+OF_WALKS = ("full", "only", "apart", "away", "needs")
 
 
 def shape(table, shapes, no, optional=()):
@@ -162,9 +162,10 @@ def read(path):
     return report, pictures
 
 
-MORE = """body { max-width: 46rem } h3 { margin-top: 28px } th, td { min-width: 0; padding: 6px }
-.pictures { display: flex; flex-wrap: wrap; gap: 12px; align-items: start } figure { margin: 0; flex: 0 1 auto; max-width: 14rem } figure img { max-height: 24rem; margin-top: 4px }
+FIGURES = """.pictures { display: flex; flex-wrap: wrap; gap: 12px; align-items: start } figure { margin: 0; flex: 0 1 auto; max-width: 14rem } figure img { max-height: 24rem; margin-top: 4px }
 li { margin: 4px 0 }
+"""
+MORE = """body { max-width: 46rem } h3 { margin-top: 28px } th, td { min-width: 0; padding: 6px }
 @media print {
 :root { color-scheme: light; --back: #fff; --fore: #000; --soft: #333; --card: #fff; --line: #777; --link: #000; --bad: #a61b1b }
 h2, h3, .where { break-after: avoid } figure, tr { break-inside: avoid } figure { max-width: 5.5cm }
@@ -178,7 +179,8 @@ def counts(found):
     return ", ".join(f"{sum(f['severity'] == s for f in found)} {s}" for s in SEVERITIES)
 
 
-def html(report):
+def listing(report):
+    """The findings, worst first, and what was checked."""
     found = sorted(report.get("finding", []), key=lambda f: SEVERITIES.index(f["severity"]))
 
     def mark(f):
@@ -202,8 +204,7 @@ def html(report):
 <p class="where"><strong>Steps:</strong></p><ol>{steps}</ol>
 <div class="pictures">{pictures}</div>{test}
 </section>"""
-    body = [f'<header><h1>{escape(report["title"])}</h1><p><small>{report["date"]}</small></p></header>',
-            "<main>", f'<p>{escape(report["summary"])}</p>', f"<p><strong>{counts(found)}</strong></p>"]
+    body = [f"<p><strong>{counts(found)}</strong></p>"]
     if found:
         body += ["<h2>Findings</h2>", "<ol>" + "".join(
             f'<li><a href="#f{n}">{escape(f["title"])}</a> {mark(f)}</li>'
@@ -214,7 +215,15 @@ def html(report):
                        f'<td>{escape(c["result"])}</td></tr>' for c in report["checked"])
         body += ["<h2>What was checked</h2>", '<table><thead><tr><th scope="col">What</th>'
                  f'<th scope="col">On</th><th scope="col">Result</th></tr></thead><tbody>{rows}</tbody></table>']
-    return shell(escape(report["title"]), STYLE + MORE, "\n".join(body + ["</main>"]))
+    return "\n".join(body)
+
+
+def html(report):
+    return shell(escape(report["title"]), STYLE + FIGURES + MORE,
+                 f"""<header><h1>{escape(report["title"])}</h1><p><small>{report["date"]}</small></p></header>
+<main>
+<p>{escape(report["summary"])}</p>
+{listing(report)}</main>""")
 
 
 def quoted(text):

@@ -4,7 +4,6 @@ what came of it. docs/walk.md."""
 import argparse
 import contextlib
 import fnmatch
-import io
 import json
 import os
 import re
@@ -28,6 +27,7 @@ WORKS, FLAWED, BROKEN = "works", "has a problem", "broken"
 UNSURE, NOT_TRIED, LEFT_OUT = "not all checked", "not tried", "left out"
 WITHIN = 10
 SLOW_MS = 500
+ALL = "*"       # what a target lacks that no step can do without
 LONG = 60, 300   # characters shown of a name on the page, and of a line it said
 KEYS = {"Enter": "\ue007", "Tab": "\ue004", "Escape": "\ue00c", "Space": " ", "Backspace": "\ue003",
         "Delete": "\ue017", "ArrowLeft": "\ue012", "ArrowUp": "\ue013", "ArrowRight": "\ue014",
@@ -384,8 +384,8 @@ def holds(value, had, text):
     if any(c.isalnum() for c in text):      # else what it's made of is all there is to go by
         value, had, text = ("".join(c for c in s.casefold() if c.isalnum()) for s in (value, had, text))
     before, after = (len(os.path.commonprefix(pair)) for pair in ((had, value), (had[::-1], value[::-1])))
-    return value == text or len(value) == len(had) + len(text) and any(
-        value.startswith(text, n) for n in range(len(had) - after, before + 1))
+    return value == text or (len(value) == len(had) + len(text)
+                             and value.find(text, len(had) - after, before + len(text)) != -1)
 
 
 def is_place(at):
@@ -428,6 +428,7 @@ SHAPES = {
     "after": (lambda v: is_command(v), "a command, as a list of words"),
     "full": (lambda v: isinstance(v, bool), "true or false"),
     "only": (lambda v: is_command(v), "a list of targets' names, * for any letters"),
+    "needs": (lambda v: is_command(v), "a list of what a target may lack"),
     "within": (lambda v: type(v) is int and 0 < v <= 600, "seconds, 1 to 600"),
     "apart": (lambda v: isinstance(v, bool), "true or false"),
     "away": (lambda v: isinstance(v, bool), "true or false"),
@@ -692,7 +693,9 @@ def brief(text, secrets):
     text = plain(text)      # nor can what hides in one keep it from being found
     def short(s, most):
         return s if len(s) <= most else s[:most - 3] + "..."
-    said = secrets.clean(text).split("\n")[0]     # a driver's stack follows
+    said, *more = secrets.clean(text).split("\n")     # a driver's stack follows
+    if more and more[0].startswith("from "):    # but first what it was
+        said += f" {more[0]}"
     return short(re.sub("\x01(.*?)\x02", lambda m: short(m[1], LONG[0]), said), LONG[1])
 
 
@@ -795,14 +798,12 @@ def pictured(browser, secrets, path, got):
 
 
 @contextlib.contextmanager
-def leased(name, site, column):
+def leased(name, site, column, ours):
     there = urlsplit(site)
     port = there.port or {"http": 80, "https": 443}[there.scheme]
-    reach = ["--port", str(port)] if there.hostname in LOOPBACK else ["--internet"]
-    said = io.StringIO()
-    with contextlib.redirect_stdout(said):
-        targets.main(["up", name, "--owner", str(os.getpid()), "--for", "2h", *reach])
-    got = json.loads(said.getvalue())
+    # A proxy is the way out by itself.
+    reach = ["--port", str(port)] if there.hostname in LOOPBACK else [] if "--proxy" in ours else ["--internet"]
+    got = targets.take(name, "--for", "2h", *reach, *ours)
     try:
         yield got
     finally:
@@ -815,11 +816,33 @@ def leased(name, site, column):
 @contextlib.contextmanager
 def guarded(column):
     guard = leftover.Guard()
+    # From here on, so that the guard isn't one of those it ends.
+    os.environ[leftover.NAME] = guard.word
     try:
         yield guard
     finally:
+        del os.environ[leftover.NAME]
         if not guard.close():
             column.setdefault("left", []).append(f"some of what the walk started goes on: it has {leftover.NAME} in its environment, or --shotbox-walk= in its command line")
+
+
+def lacking(path, known, needed):
+    """What each target lacks, by its name, and why, from a program that found
+    out. It tells of all that steps need, so that no word is misspelled unseen."""
+    try:
+        said = json.loads(path.read_text())
+        if not all(why is None or isinstance(why, str) for looked in said.values() for why in looked.values()):
+            raise ValueError("isn't an object of targets, each of what was looked for and why it's lacking, in words, or null")
+    except (OSError, ValueError, AttributeError) as e:
+        raise SessionError(f"{path}: {e}") from None
+    if unknown := {*said} - known:
+        raise SessionError(f"{path}: there's no target {', '.join(sorted(unknown))}")
+    for name, needs in needed.items():
+        if name not in said:
+            raise SessionError(f"{path} says nothing of {name}")
+        if said[name].get(ALL) is None and (untold := needs - {*said[name]}):
+            raise SessionError(f"{path} doesn't say of {name} if it has {', '.join(sorted(untold))}, which a step needs")
+    return {name: {what: why for what, why in looked.items() if why is not None} for name, looked in said.items()}
 
 
 def left_out(step, name, short):
@@ -835,15 +858,17 @@ def say_where(columns):
                 r["why"] = f"Skipped here on purpose. Checked in {', '.join(on) or 'none of these'}."
 
 
-def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow, column):
+def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow, column, lacks, ours):
     """Fill a target's column: what its browser is, and a result for each step."""
     results, told, run = column["results"], {}, f"{tokens.token_hex(3)}{number}"
 
     def rest(n, why):
         results[n:] = [{"result": NOT_TRIED, "why": brief(why, secrets)} for _ in results[n:]]
     n = last = 0
+    if ALL in lacks:
+        return rest(0, lacks[ALL])
     try:
-        with leased(name, site, column) as got, guarded(column) as guard:
+        with leased(name, site, column, ours) as got, guarded(column) as guard:
             browser = (Touched if "touch" in got["actions"] else Leased)(got, guard)
             column["browser"] = browser.name
             try:
@@ -858,6 +883,10 @@ def walk_on(name, number, site, steps, secrets, out, folder, checks, short, slow
                         continue
                     if broken and not step.get("apart"):
                         results[n - 1] = {"result": NOT_TRIED, "why": broken}
+                        continue
+                    if missing := [f"it needs {need}: {lacks[need]}" for need in step.get("needs", []) if need in lacks]:
+                        results[n - 1] = {"result": NOT_TRIED, "why": brief("; ".join(missing), secrets)}
+                        broken = f"step {n} couldn't be tried"
                         continue
                     last = n
                     result = results[n - 1] = one_step(browser, n, site, named(step, run), secrets,
@@ -966,10 +995,15 @@ def html(report):
             f"<td>{mark(r)}{why(r)}{pic(r, step, c['target'])}</td>"
             for c in columns for r in [c["results"][n - 1]]) + "</tr>"
         for n, step in enumerate(steps, 1))
+    style, found = STYLE, ""
+    if "findings" in report:
+        from .findings import FIGURES, listing
+        style, found = STYLE + FIGURES, f'<p>{escape(report["findings"]["summary"])}</p>' + listing(report["findings"])
     problems = f'<h2>Problems</h2><div class="cards">{broken}{unstarted}</div>'
-    return shell(f'{escape(report["walk"])}: {report["summary"]}', STYLE, f"""<header><h1>{report["summary"]}</h1><p><small>{escape(report["walk"])}, {escape(report["site"])}, {", ".join(dict.fromkeys(c["date"] for c in columns))}, {pace(report)}, {looked(report)}</small></p>
+    return shell(f'{escape(report["walk"])}: {report["summary"]}', style, f"""<header><h1>{report["summary"]}</h1><p><small>{escape(report["walk"])}, {escape(report["site"])}, {", ".join(dict.fromkeys(c["date"] for c in columns))}, {pace(report)}, {looked(report)}</small></p>
 {"".join(f"<p>{escape(n)}</p>" for n in [*([f"Built from {report['build']}"] if report["build"] else []), *report["notes"]])}</header>
 <main>
+{found}
 {problems if broken or unstarted else ""}
 {f"<h2>Not tried, or not all checked</h2><ul>{''.join(skipped)}</ul>" if skipped else ""}
 <h2>Every step</h2>
@@ -981,12 +1015,59 @@ def html(report):
 
 
 def tell(report, out):
+    from .findings import SEVERITIES
+    severe = [f["severity"] for f in report.get("findings", {}).get("finding", [])]
+    if severe:      # or "All work" would stand over a critical one
+        report["summary"] = f"Found by hand: {', '.join(f'{severe.count(s)} {s}' for s in SEVERITIES if s in severe)}. In the steps: {report['summary']}"
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     (out / "index.html").write_bytes(html(report).encode("utf-8", "replace"))
     print(f"{report['summary']} ({pace(report)}; {looked(report)})\n{out / 'index.html'}")
     def any_(*what):
         return any(is_(r, w) for c in report["targets"] for r in c["results"] for w in what)
-    return 1 if any_(BROKEN, FLAWED) else 2 if any_(UNSURE, NOT_TRIED) or any("left" in c for c in report["targets"]) else 0
+    return 1 if any_(BROKEN, FLAWED) or {*severe} & {"critical", "major"} else 2 if any_(UNSURE, NOT_TRIED) or any("left" in c for c in report["targets"]) else 0
+
+
+def noted(path):
+    """What a person found, checked now, and put on the page and beside it later."""
+    if not path:
+        return lambda out: {}
+    from .findings import read as findings
+    report, pictures = findings(path)
+
+    def put(out):
+        for name, data in pictures.items():
+            (out / f"finding-{name}").write_bytes(data)
+        for p in (p for f in report.get("finding", []) for p in f.get("pictures", [])):
+            p["file"] = f"finding-{p['file']}"
+        return {"findings": json.loads(json.dumps(report))}
+    return put
+
+
+def together(ours, folders, reports, out, notes):
+    """The findings of joined walks and of the join, each once, as one report's."""
+    all_, seen = [ours["findings"]] if "findings" in ours else [], set()
+    for n, (folder, theirs) in enumerate([(f, r["findings"]) for f, r in zip(folders, reports) if "findings" in r], 1):
+        for p in (p for f in theirs.get("finding", []) for p in f.get("pictures", [])):
+            was, p["file"] = Path(p["file"]).name, f"joined-{n}-{Path(p['file']).name}"
+            try:
+                shutil.copyfile(folder / was, out / p["file"])
+            except OSError as e:
+                p["file"] = None
+                notes.append(f"A finding's picture is lost: {p['shows']}: {e.strerror}")
+        all_.append(theirs)
+    if not all_:
+        return {}
+    one = {"title": all_[0]["title"], "date": max(f["date"] for f in all_), "summary": " ".join(dict.fromkeys(f["summary"] for f in all_))}
+    for kind in ("finding", "checked"):
+        one[kind] = []
+        for f in (f for r in all_ for f in r.get(kind, [])):
+            if "pictures" in f:
+                f["pictures"] = [p for p in f["pictures"] if p["file"]]
+            same = json.dumps({k: [p["shows"] for p in v] if k == "pictures" else v for k, v in f.items()}, sort_keys=True)
+            if same not in seen:
+                seen.add(same)
+                one[kind].append(f)
+    return {"findings": one}
 
 
 def joined(a):
@@ -1001,6 +1082,7 @@ def joined(a):
     for what in ("steps", "site", "build", "does"):
         if any(what not in r or r[what] != first[what] for r in reports):
             raise SessionError(f"these walks aren't of the same {what if what in ('site', 'build') else 'steps and checks'}")
+    ours = noted(a.findings)
     names = [c["target"] for r in reports for c in r["targets"]] + [*map(proper, a.lost)]
     if len({*names}) < len(names):
         raise SessionError("a target is in two of these walks")
@@ -1019,7 +1101,7 @@ def joined(a):
     say_where(columns)
     notes = [*dict.fromkeys(n for r in [*reports, {"notes": a.note}] for n in r.get("notes", []))]
     return tell({k: first[k] for k in ("walk", "site", "build", "steps", "does")} | {"notes": notes,
-                 "summary": sentence(columns), "targets": columns}, a.out)
+                 "summary": sentence(columns), "targets": columns} | together(ours(a.out), a.join, reports, a.out, notes), a.out)
 
 
 def proper(name):
@@ -1051,15 +1133,24 @@ def run(a, secrets):
     for step in steps:
         if isinstance(step.get("type"), dict):
             secrets.read(step["type"]["secret"], any(not left_out(step, name, name in shorts) for name in a.on))
+    known = targets.config(a.config)
+    notes = [*a.note, *(n for name in a.on if name in known for n in targets.by_its_word(name, known[name], a.proxy))]
+    lacks = lacking(a.lacks, {*known}, {name: {need for step in steps for need in step.get("needs", [])} for name in a.on}) if a.lacks else {}
+    if not a.proxy and urlsplit(site).hostname not in LOOPBACK:
+        for name in a.on:
+            if targets.kind_of(known.get(name)) == "browser" and ALL not in lacks.get(name, {}):
+                raise SessionError(f"{name} reaches only ports of this machine, not {site}: give the walk a --proxy that does, or take another kind of target")
+    found = noted(a.findings)
+    ours = targets.reach(a.port, a.config, a.proxy)
     fresh(a.out)
     columns = [column(name, len(steps), "the walk was cut short before it", slow_ms=a.slow, looked_over=checks is not None) for name in a.on]
-    with contextlib.suppress(KeyboardInterrupt, SystemExit):
+    with contextlib.suppress(KeyboardInterrupt, SystemExit), targets.signals_fail():
         for number, one in enumerate(columns, 1):
             one["date"] = time.strftime("%Y-%m-%d %H:%M %Z")
             walk_on(one["target"], number, site, steps, secrets, a.out, a.walk.resolve().parent, checks,
-                    one["target"] in shorts, a.slow, one)
+                    one["target"] in shorts, a.slow, one, lacks.get(one["target"], {}), ours)
     say_where(columns)
-    return tell(secrets.clean({"walk": a.walk.stem, "site": site, "build": a.build, "does": [steps, checks], "notes": a.note, "summary": sentence(columns),
+    return tell(secrets.clean({"walk": a.walk.stem, "site": site, "build": a.build, "does": [steps, checks], "notes": notes, "summary": sentence(columns), **found(a.out),
                                "steps": [s["name"] for s in steps], "targets": columns}), a.out)
 
 
@@ -1072,7 +1163,7 @@ def busy_ms(text):
 def main(argv):
     p = Parser(prog="shotbox walk", description="Take the same steps in each "
                "target's browser, and make one page of how it went: docs/walk.md.",
-               epilog="Exits 0 if all works, 1 if anything is broken or wrong, 2 if "
+               epilog="Exits 0 if all works, 1 if anything is broken or wrong, or a finding is critical or major, 2 if "
                "anything wasn't tried, or not all of it was checked.")
     p.add_argument("walk", type=Path, metavar="WALK.toml", nargs="?")
     p.add_argument("--on", action="append", type=lambda n: (n, False), metavar="TARGET",
@@ -1091,6 +1182,14 @@ def main(argv):
     p.add_argument("--slow", type=busy_ms, nargs="?", const=SLOW_MS, default=0, metavar="MS",
                    help=f"keep the page busy for so long at each tap, as a slow phone is ({SLOW_MS}); "
                    "Chrome only")
+    p.add_argument("--config", type=Path, metavar="FILE", help="a file of targets, instead of the user's config")
+    p.add_argument("--port", action="append", type=targets.tcp_port, default=[], metavar="N",
+                   help="lend each target this port too, besides the site's (repeatable)")
+    p.add_argument("--proxy", type=targets.tcp_port, metavar="N", help="have each browser go by the HTTP proxy on this port; one that can't be isn't walked")
+    p.add_argument("--lacks", type=Path, metavar="FILE",
+                   help="JSON: by target, each thing that steps need, and why it's lacking there or null; \"*\" is for every step")
+    p.add_argument("--findings", type=Path, metavar="FILE",
+                   help="a findings file, for the top of the page: docs/findings.md; a critical or major one makes it exit 1")
     secrets = Secrets()
     try:
         return run(p.parse_args(argv), secrets)

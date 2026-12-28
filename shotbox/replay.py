@@ -6,6 +6,7 @@ import functools
 import hashlib
 import json
 import os
+import re
 import secrets as tokens
 import signal
 import sqlite3
@@ -24,8 +25,8 @@ from .findings import each
 from .options import Parser
 from .page import STYLE, fresh, shell
 from .session import SessionError
-from .walk import (CHOSEN, LOOKS, NOT_YET, SCRIPT, WITHIN, Broken, Leased, Secrets, Touched, because, brief, do, guarded,
-                   heard, leased, named, picture, plain)
+from .walk import (LOOKS, NOT_YET, SCRIPT, WITHIN, Broken, Leased, Secrets, Touched, because, brief, do, guarded,
+                   heard, leased, look, named, picture, plain)
 from .webdriver import LOOPBACK, Refused, Silent
 
 FIXED, STILL, UNSURE = "fixed", "still there", "couldn't tell"
@@ -34,14 +35,15 @@ RIGHT, WRONG, NEITHER, BOTH, WAVERED, BROKE = "right", "wrong", "neither", "both
 WHY = {NEITHER: "neither the fault nor what was expected is on the page",
        BOTH: "both the fault and what was expected are on the page: the looks don't tell them apart",
        WAVERED: "the fault was on the page after the last step, and then what was expected"}
+NO_SIGN = "what was expected was there before the last step, and nothing shows that the step did anything"
+ADD = "Give the step a `see` of what it changes on either version"
+NOT_TRIED = "not tried there, or not to the end"
 MEANWHILE = "its steps, what they use or the target changed meanwhile"
 SHOWN, MOST = 3, 12     # how often the fault has to show for a proof, and in how many tries
 REST_S = 1      # how long a page is to be the same before the last step
 HOLD_S = 3      # how long, at least, what's expected is watched for a fault that comes after it
-STARTS = 3
 ALIKE = 3       # tries in a row that couldn't tell, for one reason, after which more wouldn't either
 WAIT_S = 10     # for another program that has the database
-LENT_S = 7200   # as leased() asks
 ACTS = {"tap", "type", "press", "act"}
 LOOKED = {"sideways": "sideways scrolling", "cut": "words cut off", "covered": "covered controls"}
 OURS = 0x73627270   # "sbrp"
@@ -51,16 +53,14 @@ CREATE TABLE run (             -- one command
   id INTEGER PRIMARY KEY,
   kind TEXT NOT NULL CHECK (kind IN ('prove', 'replay')),
   site TEXT NOT NULL,
-  build TEXT NOT NULL,
-  began TEXT NOT NULL,
-  ended TEXT                    -- NULL while it goes on, or if it was cut short
+  build TEXT NOT NULL
 );
 CREATE TABLE sitting (         -- the tries of one finding on one target, one after the other
   id INTEGER PRIMARY KEY,
   run INTEGER NOT NULL REFERENCES run,
   finding TEXT NOT NULL,
   target TEXT NOT NULL,
-  hash TEXT NOT NULL,           -- fingerprint()
+  made_of TEXT NOT NULL,        -- fingerprint()
   began TEXT NOT NULL,
   ended TEXT                    -- NULL if it was cut short: its tries prove nothing, but what they saw was seen
 );
@@ -69,6 +69,7 @@ CREATE TABLE try (             -- a Try, as it was; what it comes to is worked o
   id INTEGER PRIMARY KEY,
   sitting INTEGER NOT NULL REFERENCES sitting,
   sights TEXT NOT NULL,
+  acted INTEGER NOT NULL,
   broke TEXT NOT NULL,
   note TEXT NOT NULL,
   changed INTEGER NOT NULL,
@@ -85,6 +86,7 @@ class Try(NamedTuple):
     # [ms after the last step was taken, or below 0 before it was, whether `right`
     # is there, whether `wrong` is], each time that this was new.
     sights: list
+    acted: bool = False     # whether the page changed as only the last step makes it, whatever became of the looks
     broke: str = ""         # why it couldn't go on
     note: str = ""          # what the looks' checks found, or why they couldn't
     changed: bool = False   # whether what it's made of did, meanwhile
@@ -95,20 +97,26 @@ class Try(NamedTuple):
         return any(ms < 0 and (right if what == RIGHT else wrong) for ms, right, wrong in self.sights)
 
     def fault_ms(self):
-        """When the fault was first there after the last step, whatever came then, or None."""
-        return next((ms for ms, _, wrong in self.sights if ms >= 0 and wrong), None)
+        """When the fault was first there after the last step, whatever came then, or None. What was there right before
+        it is the old page's for as long as it stays, and the fault only if it never goes."""
+        old = [wrong for ms, _, wrong in self.sights if ms < 0][-1:] == [True]
+        after = [(ms, wrong) for ms, _, wrong in self.sights if ms >= 0]
+        for ms, wrong in after:
+            if wrong and not old:
+                return ms
+            old = old and wrong
+        return after[0][0] if old and after and not self.broke else None
 
     def saw(self):
         after = [(right, wrong) for ms, right, wrong in self.sights if ms >= 0]
-        told = [one for one in after if any(one)]
-        # What was there already, and went, may be the page from before the step.
-        if told and told[-1] == (False, True) and (not self.early(WRONG) or after[-1] == told[-1] and not self.broke):
+        told, fault = [one for one in after if any(one)], self.fault_ms() is not None
+        if fault and told[-1] == (False, True):
             return WRONG
         if self.broke:
             return BROKE
         if not told or not any(after[-1]):
             return NEITHER
-        return BOTH if all(after[-1]) else RIGHT if self.fault_ms() is None else WAVERED
+        return BOTH if all(after[-1]) else WAVERED if fault else RIGHT if after[-1][0] else NEITHER
 
     def clean(self):
         """Whether it went to its end, unchanged, and came to one or the other."""
@@ -116,7 +124,15 @@ class Try(NamedTuple):
 
     def why(self):
         """Why it couldn't tell."""
-        return self.broke or ": ".join(filter(None, [WHY[self.saw()], self.note]))
+        return self.broke or ": ".join(filter(None, [self.went() or WHY[self.saw()], self.note]))
+
+    def went(self):
+        """Of what was expected and didn't stay, for how long it was there."""
+        came = [(ms, right) for ms, right, _ in self.sights if ms >= 0]
+        turns = [ms for (_, was), (ms, right) in zip([(0, False), *came], came) if was != right]
+        if self.saw() == NEITHER and turns:
+            return f"what was expected went away after {(turns[-1] - turns[-2]) / 1000:.1f} s: look for something that stays"
+        return ""
 
 
 class Case(NamedTuple):
@@ -147,10 +163,18 @@ def proof(tries):
     return None
 
 
+def unsigned(t):
+    """Whether nothing in this try shows that the last step did anything: what was expected was there before it."""
+    return t.early(RIGHT) and not t.acted
+
+
 def remark(proven_by):
     """What to know of a proof beside that it's one."""
-    if any(t.early(WRONG) for t in proven_by):
-        return ". When it was proven the fault was on the page before the last step: if it doesn't take that step, leave it out"
+    shown = [t for t in proven_by if t.saw() == WRONG]
+    if any(unsigned(t) for t in shown):
+        return f". But {NO_SIGN}: a version where it does nothing would look as good as a mended one. {ADD}"
+    if any(t.early(WRONG) for t in shown):
+        return ". The fault was on the page before the last step already, as it is where that step should mend it and doesn't. If it would be there without that step, leave the step out"
     return ""
 
 
@@ -175,28 +199,93 @@ def answer(proven_by, tries, seen_here):
         return UNSURE, MEANWHILE + (", and the fault showed" if shown else "")
     if shown:
         return STILL, f"the fault showed in {'the only try' if len(tries) == 1 else f'{shown} of {len(tries)} tries'}"
-    early = "" if any(t.early(RIGHT) for t in proven_by if t.saw() == WRONG) else (
-        "what was expected was there before the last step, and wasn't when the steps were proven")
-    doubts = [t.why() if t.saw() != RIGHT else early if t.early(RIGHT) else "" for t in tries]
-    alike = len(tries) >= ALIKE and doubts[-1] and len({*doubts[-ALIKE:]}) == 1
+    signs = all(t.acted for t in proven_by if t.saw() == WRONG)
+
+    def doubt(t):
+        """Of what kind, and in words, which can differ by the time that something took."""
+        if t.saw() != RIGHT:
+            return t.broke or t.saw() + t.went()[:1], t.why()
+        return (NO_SIGN, f"{NO_SIGN}. {ADD}, and prove it again") if t.early(RIGHT) and not (t.acted and signs) else ("", "")
+    kinds, why = zip(*map(doubt, tries)) if tries else ((), ())
+    alike = len(tries) >= ALIKE and kinds[-1] and len({*kinds[-ALIKE:]}) == 1
     if len(tries) < needed(len(proven_by)) and not alike:
         return None
-    if doubt := next(filter(None, doubts), ""):
-        return UNSURE, f"{doubt}, in {doubts.count(doubt)} of {len(tries)} tries"
+    if any(kinds):
+        first = next(n for n, kind in enumerate(kinds) if kind)
+        return UNSURE, f"in {kinds.count(kinds[first])} of {len(tries)} tries {why[first]}"
     if seen_here:
-        return UNSURE, "all went right, but the fault was seen on this very build before"
+        return UNSURE, "all went right, but the fault was seen on this very build before. If that was for looks that have been mended since, give this version another --build"
     return FIXED, f"it showed in {SHOWN} of {len(proven_by)} tries before, and in none of {len(tries)} now"
 
 
 # The page
 
 NO_CSS = "try { document.createDocumentFragment().querySelector(arguments[0]); return false; } catch { return true; }"
-# Block by block, a line each. Of a page that isn't drawn, innerText is all it's made of, its scripts too.
-TEXT = SCRIPT + r"""
-const shown = all(document).filter((e) => e.shadowRoot).flatMap((e) => [...e.shadowRoot.children]).filter(seen);
-const body = [document.body].filter((e) => e && (e.checkVisibility() || getComputedStyle(e).display === 'contents'));
-return [...body, ...shown].map((e) => e.innerText).join('\n');
+# What a person could see of the page, if they scroll: not what's off it, or cut off by a box it's in.
+DRAWN = SCRIPT + r"""
+const view = document.documentElement, ports = new Map();
+const up = (e) => e.assignedSlot || e.parentElement || e.getRootNode().host, style = (e) => getComputedStyle(e);
+const both = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+const some = ([left, top, right, bottom]) => right - left > 1 && bottom - top > 1;
+const box = (r) => [r.left, r.top, r.right, r.bottom];
+const stuck = (s) => /hidden|clip/.test(s), rolls = (s) => /auto|scroll/.test(s);
+/* Where what's in a box can be drawn. */
+const port = (e) => {
+    if (!ports.has(e)) ports.set(e, port_(e));
+    return ports.get(e);
+};
+const port_ = (e) => {
+    if (!e || e === view || e === document.body) {
+        const [x, y] = ['overflowX', 'overflowY'].map((o) => [view, document.body].map((b) => b ? style(b)[o] : 'visible').find((v) => v !== 'visible'));
+        const back = style(view).direction === 'rtl';
+        return [stuck(x) ? 0 : back ? -Infinity : -scrollX, stuck(y) ? 0 : -scrollY, stuck(x) || back ? innerWidth : Infinity, stuck(y) ? innerHeight : Infinity];
+    }
+    const s = style(e), around = place(e), b = box(e.getBoundingClientRect());
+    if (/^(inline|contents)$/.test(s.display)) return around;
+    const on = both(around, b), x = rolls(s.overflowX), y = rolls(s.overflowY), back = s.direction === 'rtl';
+    if (x || y) {
+        if (!some(on)) return [0, 0, 0, 0];
+        return [x ? back ? -Infinity : b[0] - e.scrollLeft : on[0], y ? b[1] - e.scrollTop : on[1], x ? Infinity : on[2], y ? Infinity : on[3]];
+    }
+    return [stuck(s.overflowX) ? on[0] : around[0], stuck(s.overflowY) ? on[1] : around[1], stuck(s.overflowX) ? on[2] : around[2], stuck(s.overflowY) ? on[3] : around[3]];
+};
+/* And where the box itself can. */
+const place = (e) => {
+    const at = style(e).position;
+    if (at === 'fixed') return [0, 0, innerWidth, innerHeight];
+    let in_ = up(e);
+    while (at === 'absolute' && in_ && style(in_).position === 'static' && style(in_).transform === 'none') in_ = up(in_);
+    return port(in_);
+};
+const shown = (e) => {
+    if (style(e).visibility !== 'visible') return false;
+    while (e && style(e).display === 'contents') e = up(e);
+    return !!e && e.checkVisibility({ checkOpacity: true });
+};
 """
+# Block by block, a line each, as innerText has them.
+TEXT = DRAWN + r"""
+const range = document.createRange();
+const read = (n) => {
+    if (n.nodeType === 3) {
+        const e = n.parentElement || n.getRootNode().host, pre = /^(pre|break)/.test(style(e).whiteSpace);
+        if (!n.data.trim()) return pre ? n.data : ' ';
+        range.selectNodeContents(n);
+        if (!shown(e) || ![...range.getClientRects()].some((r) => some(both(port(e), box(r))))) return '';
+        return pre ? n.data : n.data.replace(/\s+/g, ' ');
+    }
+    if (n.nodeType !== 1) return '';
+    if (n.localName === 'br') return '\n';
+    if (n.localName === 'select' && !n.multiple && n.size < 2)
+        return shown(n) && some(both(place(n), box(n.getBoundingClientRect()))) ? `\n${n.selectedOptions[0]?.label || ''}\n` : '';
+    const in_ = n.shadowRoot || n, slotted = n.localName === 'slot' ? n.assignedNodes() : [];
+    const text = [...slotted.length ? slotted : in_.childNodes].map(read).join('');
+    return /^(inline|contents|ruby)/.test(style(n).display) ? text : `\n${text}\n`;
+};
+return document.body ? read(document.body) : '';
+"""
+PICKED = DRAWN + "return all(document).some((e) => e.matches(arguments[0]) && shown(e) && some(both(place(e), box(e.getBoundingClientRect()))));"
+SHAPE = "return [innerWidth, innerHeight, visualViewport.height, document.documentElement.scrollHeight];"
 UNSPACED = ("CJK", "IDEOGRAPHIC", "HIRAGANA", "KATAKANA", "HALFWIDTH KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
 
 
@@ -206,25 +295,27 @@ def flat(text):
     return " ".join(text.split()).lower()
 
 
-def goes_on(edge, near, far):
-    """Whether a word that ends in `edge` goes on in what's beside it, `near` and then `far`: "un" before "saved",
-    "3." before "5", "-" before "1". Not in a script without spaces, where nothing would say."""
+def goes_on(before, words, after):
+    """Whether these words are part of longer ones: "saved" in "unsaved", "5" in "3.5", "-5" or "12:05". Not in a script
+    without spaces, where nothing would say."""
     def letter(c):
         return bool(c) and (c.isalnum() or c == "_" or unicodedata.category(c)[0] == "M") and not unicodedata.name(c, "").startswith(UNSPACED)
-    if not letter(edge) or not near:
-        return False
-    return letter(near) or near in "-\u2212'\u2019.," and letter(far) or near in "-\u2212" and edge.isdigit()
+
+    def beside(edge, near, far):
+        return letter(edge) and (letter(near) or near != "" and near in "-\u2212'\u2019.," and letter(far))
+    return bool(beside(words[0], before[-1:], before[-2:-1]) or beside(words[-1], after[:1], after[1:2])
+                or re.match(r"[^\w\s]?\d", words) and re.search(r"[-\u2212\u2013.,]$|\d[:/]$", before)
+                or re.search(r"\d$", words) and re.match(r"[-\u2212\u2013:/]\d", after)
+                # 1 234
+                or re.match(r"\d{3}(?!\d)", words) and re.search(r"\d $", before)
+                or re.search(r"(?<!\d)\d{1,3}$", words) and re.match(r" \d{3}(?!\d)", after))
 
 
 def says(lines, words, whole):
     """Whether one of the lines has these words, not as part of longer ones if they're to be `whole`."""
     words = flat(words)
-    for line in lines:
-        for at in (n for n in range(len(line)) if line.startswith(words, n)):
-            before, after = line[:at][::-1], line[at + len(words):]
-            if not whole or not (goes_on(words[0], before[:1], before[1:2]) or goes_on(words[-1], after[:1], after[1:2])):
-                return True
-    return False
+    return any(not whole or not goes_on(line[:at], words, line[at + len(words):])
+               for line in lines for at in range(len(line)) if line.startswith(words, at))
 
 
 def selectors(tables):
@@ -248,10 +339,10 @@ def saw(browser, right, wrong, fault):
     """The page's words, and whether it's as one of `right` says, and of `wrong`."""
     try:
         text = browser.run(TEXT)
-        lines = [flat(line) for line in text.replace("\t", "\n").split("\n")]
+        lines = [flat(line) for line in text.split("\n")]
 
         def is_there(at, whole):
-            return bool(browser.run(CHOSEN, at["css"], True, None)) if isinstance(at, dict) else says(lines, at, whole)
+            return browser.run(PICKED, at["css"]) if isinstance(at, dict) else says(lines, at, whole)
         return text, any(shows(is_there, look, fault, True) for look in right), any(shows(is_there, look, fault, False) for look in wrong)
     except Refused as e:
         if e.code not in NOT_YET:
@@ -314,26 +405,42 @@ def parted(step):
     return [{"name": step["name"], "within": step.get("within", WITHIN), **first}, {k: v for k, v in step.items() if k not in first}]
 
 
+def met(browser, step):
+    """Whether what the step waits for is so already, or it waits for nothing."""
+    try:
+        for what, there in (("see", True), ("gone", False)):
+            if what in step:
+                look(browser, step[what], there, 0)
+    except Broken:
+        return False
+    except Refused as e:
+        if e.code not in NOT_YET:
+            raise
+    return True
+
+
 def steps_of(browser, case, site, secrets, folder, hold, word):
     """Take the steps and write down what the page shows, as a Try without its browser."""
     steps, right, wrong = (named(what, word) for what in (case.steps, case.right, case.wrong))
     asked = {look.get(key) for look in right + wrong for key in ("has", "no")}
     *parts, last = [(n, part) for n, step in enumerate(steps, 1) for part in (parted(step) if n == len(steps) else [step])]
-    glances, moved = [], []
+    glances, moved, was = [], [], {}
     before, *_ = faults(browser, case.checks, [])
     fault, unsure, seen = faults(browser, case.checks, moved)
 
     def glance(acted):
         shown = saw(browser, right, wrong, fault if acted else before)
+        if not acted:
+            was.update(met=met(browser, last[1]), shape=browser.run(SHAPE))
         if not glances or glances[-1][1:] != (acted, *shown[1:]):
             glances.append((time.monotonic(), acted, *shown[1:]))
         return shown
 
-    def ended(broke=""):
+    def ended(broke="", acted=False):
         zero = next((at for at, acted, *_ in glances if acted), time.monotonic())
         sights = [[round((at - zero) * 1000) if acted else min(-1, round((at - zero) * 1000)), *what] for at, acted, *what in glances]
         found = [f for look in wrong if "has" in look for f in seen.get(look["has"], [])]
-        return Try(sights, broke, "; ".join(dict.fromkeys(found or unsure.values())))
+        return Try(sights, acted, broke, "; ".join(dict.fromkeys(found or unsure.values())))
 
     def taken(part, *glance):
         moved.extend(do(browser, site, part, secrets, folder, 0, *glance))
@@ -351,7 +458,7 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
             taken(part)
         n, part = last
         where = f'step {n}, "{part["name"]}"'
-        if parts:
+        if parts and "go" not in part:      # what another page showed says nothing of the one it opens
             rest(glance)
         if "console" in asked:      # what it said before isn't of this step
             heard(browser, case.checks)
@@ -360,13 +467,10 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
             return ended(f"for a person to say: {case.look}")
         where, within = "after the last step", part.get("within", WITHIN)
         settle(glance, within, within if hold is None else hold)
-        return ended()
+        # A step that only scrolls breaks if nothing moved.
+        return ended("", was.get("met") is False or "scroll" in part and not ACTS & {*part} or "act" in part and browser.run(SHAPE) != was["shape"])
     except Exception as e:
         return ended(f"{where}: {because(e)}")
-
-
-class NoStart(Exception):
-    pass
 
 
 def take(got, case, site, secrets, folder, hold, left):
@@ -375,7 +479,7 @@ def take(got, case, site, secrets, folder, hold, left):
         try:
             browser = (Touched if "touch" in got["actions"] else Leased)(got, guard)
         except (Refused, Silent) as e:
-            raise NoStart(brief(because(e), secrets)) from None
+            raise SessionError(f"its browser didn't start: {brief(because(e), secrets)}") from None
         try:
             word = tokens.token_hex(4)
             tried = steps_of(browser, case, site, secrets, folder, hold, word)
@@ -402,7 +506,7 @@ class Kept:
     them each time, and aren't in it."""
 
     def __init__(self, path, make):
-        self.path, self.made = path, set()      # the sittings that are this command's
+        self.path = path
         if not path.exists():
             if not make:
                 raise SessionError(f"there's no {path}: nothing has been proven yet, which is what --prove does")
@@ -417,11 +521,9 @@ class Kept:
             self.db.execute("PRAGMA synchronous = FULL")
             ours, version = (self.ask(f"PRAGMA {what}")[0][0] for what in ("application_id", "user_version"))
             if ours != OURS or version != VERSION:
-                raise SessionError(f"{path} isn't this shotbox's: " + (f"it's of version {version}, not {VERSION}" if ours == OURS else "it's empty, or something else made it"))
+                raise SessionError(f"{path} isn't this shotbox's: " + (f"it's of version {version}, not {VERSION}. Move it away, and prove the findings again" if ours == OURS else "it's empty, or something else made it"))
             if (said := self.ask("PRAGMA quick_check")[0][0]) != "ok":
                 raise SessionError(f"{path} is damaged: {said}")
-            if any(hashlib.sha256(png).hexdigest() != sha for sha, png in self.db.execute("SELECT * FROM picture")):
-                raise SessionError(f"{path} is damaged: a picture in it has changed")
 
     def make(self):
         """Whole before it has its name, and for its owner alone, as pictures can show anything."""
@@ -451,20 +553,11 @@ class Kept:
     def new(self, table, **row):
         return self.ask(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))}) RETURNING rowid", *row.values())[0][0]
 
-    def run(self, kind, site, build):
-        """A new one, or the last there was, if it was these and cut short."""
-        for run, *was, ended in self.ask("SELECT id, kind, site, build, ended FROM run ORDER BY id DESC LIMIT 1"):
-            if was == [kind, site, build] and not ended:
-                return run
-        return self.new("run", kind=kind, site=site, build=build, began=now())
-
-    def end(self, table, row):
-        self.ask(f"UPDATE {table} SET ended = ? WHERE id = ?", now(), row)
-
     def sit(self, run, case, target, made_of):
-        sitting = self.new("sitting", run=run, finding=case.id, target=target, hash=made_of, began=now())
-        self.made.add(sitting)
-        return sitting
+        return self.new("sitting", run=run, finding=case.id, target=target, made_of=made_of, began=now())
+
+    def end(self, sitting):
+        self.ask("UPDATE sitting SET ended = ? WHERE id = ?", now(), sitting)
 
     def add(self, sitting, tried, png):
         """The try as it's kept, and its picture first, which means nothing without it."""
@@ -475,26 +568,26 @@ class Kept:
         return tried
 
     def tries(self, sitting):
-        return [Try(json.loads(sights), broke, note, bool(changed), *more) for sights, broke, note, changed, *more in self.ask(
-            "SELECT sights, broke, note, changed, browser, picture FROM try WHERE sitting = ? ORDER BY id", sitting)]
+        return [Try(json.loads(sights), bool(acted), broke, note, bool(changed), *more) for sights, acted, broke, note, changed, *more in self.ask(
+            "SELECT sights, acted, broke, note, changed, browser, picture FROM try WHERE sitting = ? ORDER BY id", sitting)]
 
-    def whole(self, case, target, made_of, **of):
-        """The sittings of these that weren't cut short, the newest first, each with its build, in runs that are what `of` says."""
-        return self.ask("SELECT sitting.id, build FROM sitting JOIN run ON run.id = run WHERE finding = ? AND target = ? AND hash = ? AND sitting.ended IS NOT NULL"
-                        + "".join(f" AND run.{name} = ?" for name in of) + " ORDER BY sitting.id DESC", case.id, target, made_of, *of.values())
-
-    def about(self, sitting):
-        return dict(zip(("build", "began", "hash"), self.ask("SELECT build, sitting.began, hash FROM sitting JOIN run ON run.id = run WHERE sitting.id = ?", sitting)[0]))
+    def proofs(self, case, target):
+        """The sittings that were to prove it there and weren't cut short, the newest first: each with its build and what it's of."""
+        return self.ask("SELECT sitting.id, build, made_of FROM sitting JOIN run ON run.id = run WHERE kind = 'prove' AND finding = ? AND target = ? AND ended IS NOT NULL ORDER BY sitting.id DESC",
+                        case.id, target)
 
     def seen(self, case, target, build):
         """Whether any try so far saw the fault there on this build, by whatever steps, and whatever came of it."""
-        return any(Try(json.loads(sights)).fault_ms() is not None for sights, in self.ask(
-            "SELECT sights FROM try JOIN sitting ON sitting.id = sitting JOIN run ON run.id = run WHERE finding = ? AND target = ? AND build = ?", case.id, target, build))
+        return any(Try(json.loads(sights), broke=broke).fault_ms() is not None for sights, broke in self.ask(
+            "SELECT sights, broke FROM try JOIN sitting ON sitting.id = sitting JOIN run ON run.id = run WHERE finding = ? AND target = ? AND build = ?", case.id, target, build))
 
     def picture(self, tries):
         """Of how one of these ended, best one that didn't go right: its bytes and its hash, or None."""
         shas = [t.picture for t in sorted(tries, key=lambda t: t.saw() != RIGHT) if t.picture]
         return self.ask("SELECT png, sha256 FROM picture WHERE sha256 = ?", shas[-1])[0] if shas else None
+
+    def about(self, sitting):
+        return dict(zip(("build", "began"), self.ask("SELECT build, began FROM sitting JOIN run ON run.id = run WHERE sitting.id = ?", sitting)[0]))
 
 
 def now():
@@ -509,7 +602,7 @@ def files_of(steps, folder):
         file = folder / word
         with contextlib.suppress(ValueError):       # no name for a file
             if file.is_file():
-                yield word, hashlib.sha256(file.read_bytes()).hexdigest()
+                yield f"the file {word}", hashlib.sha256(file.read_bytes()).hexdigest()
 
 
 def cases(path, only):
@@ -535,9 +628,9 @@ def cases(path, only):
 
 
 def fingerprint(case, target):
-    """Of all that a try of it there is made of."""
-    made_of = {key: value for key, value in case._asdict().items() if value and key not in ("id", "on", "told")} | {"target": targets.config().get(target)}
-    return hashlib.sha256(json.dumps(made_of, sort_keys=True, default=str).encode()).hexdigest()
+    """Of all that a try of it there is made of, a hash of each."""
+    made_of = {key: value for key, value in case._asdict().items() if value and key not in ("id", "on", "told", "files")} | {"target": targets.config().get(target)}
+    return json.dumps({key: hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:32] for key, value in made_of.items()} | dict(case.files), sort_keys=True)
 
 
 def as_it_is(path, case, target):
@@ -550,48 +643,29 @@ class Plan(NamedTuple):
     """How a finding is tried on a target."""
     enough: object      # of the tries so far: something, once it takes no more
     hold: float         # as settle() takes it, or None for all of `within`
-    most: int           # tries
 
 
 def plan(a, kept, case, target):
     if case.look:
-        return Plan(lambda tries: tries, None, 1)
+        return Plan(lambda tries: tries, None)
     if not a.prove:
         by = proof_of(kept, case, target, fingerprint(case, target))[1]
-        return Plan(functools.partial(answer, by, seen_here=kept.seen(case, target, a.build)),
-                    max([HOLD_S, *(2 * t.fault_ms() / 1000 for t in by if t.saw() == WRONG)]), needed(max(SHOWN, len(by))))
-    return Plan(proof, None, MOST)      # all of `within`, as how long the fault takes to show is what this finds out
-
-
-def in_time(case, how):
-    """Refuse what the target's lease would end amid."""
-    longest = how.most * (REST_S + sum(s.get("within", WITHIN) for s in case.steps) + (how.hold or case.steps[-1].get("within", WITHIN)))
-    if longest > LENT_S:
-        raise SessionError(f"{case.id}: {how.most} tries of its steps can take {longest / 3600:.1f} h, and a target is lent for {LENT_S // 3600}: give them less `within`")
+        return Plan(functools.partial(answer, by, seen_here=kept.seen(case, target, a.build)), max([HOLD_S, *(2 * t.fault_ms() / 1000 for t in by if t.saw() == WRONG)]))
+    return Plan(proof, None)      # all of `within`, as how long the fault takes to show is what this finds out
 
 
 def sit(a, kept, run, case, target, how, secrets, left):
-    """The sitting in which this run tried it there until its tries were enough, or None. One that was cut short isn't gone on with."""
+    """The sitting in which this run tried it there until its tries were enough, and what it's of."""
     made_of = fingerprint(case, target)
-    for done, _ in kept.whole(case, target, made_of, id=run):
-        return done
-    if how.enough([]):      # there's nothing that a try could say
-        return None
-    with leased(target, a.site, left) as got:
+    with leased(target, a.site, left, []) as got:
         sitting, tries = kept.sit(run, case, target, made_of), []
         while not how.enough(tries):
-            for start in range(1, STARTS + 1):
-                try:
-                    tried, png = take(got, case, a.site, secrets, a.file.resolve().parent, how.hold, left)
-                    break
-                except NoStart as e:
-                    if start == STARTS:
-                        raise SessionError(f"its browser didn't start, {STARTS} times over: {e}") from None
+            tried, png = take(got, case, a.site, secrets, a.file.resolve().parent, how.hold, left)
             if tried.saw() in {t.saw() for t in tries if t.picture}:
                 png = None      # one of each is enough
             tries.append(kept.add(sitting, tried._replace(changed=as_it_is(a.file, case, target) != made_of), png))
-    kept.end("sitting", sitting)
-    return sitting
+    kept.end(sitting)
+    return sitting, made_of
 
 
 def go(a, kept, found, secrets, left, sat):
@@ -599,20 +673,21 @@ def go(a, kept, found, secrets, left, sat):
     # As ctrl-C would. A lease puts its own there, which exits.
     for number in signal.SIGTERM, signal.SIGHUP:
         signal.signal(number, signal.default_int_handler)
-    plans = [(case, target, plan(a, kept, case, target)) for target in a.on for case in found if target in case.on]
-    for case, _, how in plans:
-        in_time(case, how)
-    run = kept.run("prove" if a.prove else "replay", a.site, a.build)
-    for case, target, how in plans:
-        sat[case.id, target] = sit(a, kept, run, case, target, how, secrets, left[target])
-    kept.end("run", run)
+    run = kept.new("run", kind="prove" if a.prove else "replay", site=a.site, build=a.build)
+    for target in a.on:
+        for case in (c for c in found if target in c.on):
+            how = plan(a, kept, case, target)
+            if not how.enough([]):      # else there's nothing that a try could say
+                sat[case.id, target] = sit(a, kept, run, case, target, how, secrets, left[target])
 
 
 def proof_of(kept, case, target, made_of):
     """The last sitting that proved it there, on whatever build, and its tries; or the last that didn't, if none did, or if that
     one was on the same build and nothing broke in it."""
     others = []
-    for sitting, build in kept.whole(case, target, made_of, kind="prove"):
+    for sitting, build, of in kept.proofs(case, target):
+        if of != made_of:
+            continue
         tries = kept.tries(sitting)
         if (proof(tries) or [False])[0]:
             return next(((s, theirs) for s, on, theirs in others if on == build and all(t.clean() for t in theirs)), (sitting, tries))
@@ -620,22 +695,27 @@ def proof_of(kept, case, target, made_of):
     return (others[0][0], others[0][2]) if others else (None, [])
 
 
-def tries_of(a, kept, kind, case, target, sat):
-    """The sitting that counts, this command's own, or for a target it wasn't given the last on the same build; and its tries."""
-    made_of = as_it_is(a.file, case, target)
-    sitting = sat.get((case.id, target)) if target in a.on else next((s for s, _ in kept.whole(case, target, made_of, kind=kind, site=a.site, build=a.build)), None)
-    if not sitting:
-        return None, []
-    return sitting, kept.tries(sitting) + ([] if kept.about(sitting)["hash"] == made_of else [Try([], changed=True)])
+def since(kept, case, target, made_of):
+    """What changed since it was last proven there, or nothing if it never was."""
+    called = {"steps": "its steps or `ready`", "right": "`right`", "wrong": "`wrong`", "checks": "`checks`", "look": "`look`", "target": "the target's config"}
+    now = json.loads(made_of or "{}")
+    for sitting, build, of in kept.proofs(case, target):
+        if (proof(kept.tries(sitting)) or [False])[0]:
+            then = json.loads(of)
+            return f". They were by build {build}, and since then this changed: " + ", ".join(called.get(key, key) for key in sorted(now.keys() | then.keys()) if now.get(key) != then.get(key))
+    return ""
+
+
+def tries_of(a, kept, case, target, sat):
+    """Of this command's sitting, if it tried it there to the end."""
+    if (case.id, target) not in sat:
+        return []
+    sitting, made_of = sat[case.id, target]
+    return kept.tries(sitting) + ([] if made_of == as_it_is(a.file, case, target) else [Try([], changed=True)])
 
 
 def told(line):
     print(plain(str(line)), flush=True)
-
-
-def when(kept, sitting):
-    """Said of tries that an earlier command made."""
-    return f" (tried {kept.about(sitting)['began']})" if sitting and sitting not in kept.made else ""
 
 
 def proven(a, kept, found, without, sat):
@@ -643,14 +723,10 @@ def proven(a, kept, found, without, sat):
     stands = []
     for case in found:
         for target in case.on:
-            sitting, tries = tries_of(a, kept, "prove", case, target, sat)
-            good, why = proof(tries) or (None, "not tried there, or not to the end")
+            tries = tries_of(a, kept, case, target, sat)
+            good, why = proof(tries) or (None, NOT_TRIED)
             stands.append(1 if good is False and all(t.clean() for t in tries) else 0 if good else 2)
-            why += when(kept, sitting) + (remark(tries) if good else "")
-            if not good:
-                other, by = proof_of(kept, case, target, as_it_is(a.file, case, target))
-                if (proof(by) or [False])[0]:
-                    why += f". It stays proven by build {kept.about(other)['build']}"
+            why += remark(tries) if good else ""
             told(f"{'proven' if good else 'not proven'}: {case.id}, on {target}, build {a.build}: {why}")
     for f in without:
         stands.append(2)
@@ -665,14 +741,15 @@ def answers(a, kept, found, without, sat):
     for case in found:
         said = []
         for target in case.on:
-            before, by = proof_of(kept, case, target, as_it_is(a.file, case, target))
-            after, tries = tries_of(a, kept, "replay", case, target, sat)
+            made_of = as_it_is(a.file, case, target)
+            before, by = proof_of(kept, case, target, made_of)
+            (after, _), tries = sat.get((case.id, target), (None, None)), tries_of(a, kept, case, target, sat)
             if case.look:
                 got = (UNSURE, tries[-1].why()) if tries else None
             else:
                 got = answer(by, tries, kept.seen(case, target, a.build))
-            what, why = got or (UNSURE, "not tried there, or not to the end")
-            said.append({"target": target, "answer": what, "why": why + when(kept, after) + remark(by)} | {
+            what, why = got or (UNSURE, NOT_TRIED)
+            said.append({"target": target, "answer": what, "why": why + ("" if by else since(kept, case, target, made_of))} | {
                 when: {"build": kept.about(sitting)["build"], "began": kept.about(sitting)["began"], "browser": some[-1].browser, "tries": len(some), "showed": sum(t.saw() == WRONG for t in some), "picture": kept.picture(some)}
                 for when, sitting, some in (("before", before, by), ("now", after, tries)) if sitting})
         whole.append({"answer": min((one["answer"] for one in said), key=WORST.index), "finding": case.told, "on": sorted(said, key=lambda one: WORST.index(one["answer"]))})
@@ -767,6 +844,7 @@ def run(a, secrets):
     for step in (s for c in found for s in c.steps):
         if isinstance(step.get("type"), dict):
             secrets.read(step["type"]["secret"], True)
+    os.environ["SHOTBOX_SITE"] = a.site      # for what the steps' commands make there
     kept = Kept(a.file.with_suffix(".replay.db"), a.prove)
     if a.out:
         fresh(a.out)

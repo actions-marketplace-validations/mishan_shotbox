@@ -116,7 +116,7 @@ class Bench(walk_test.Bench):
         self.old, self.new = serve(Faulty), serve(Mended)
         kind = {"kind": "replay_test:Acts", "pid": str(tmp / "pid"), **driver}
         self.targets(one=kind, two=kind)
-        (tmp / "ok.sh").write_text('test ! -e "broken-$1"\n')
+        (tmp / "ok.sh").write_text('test ! -e "broken-$1" && test "${SHOTBOX_SITE%:*}" = http://localhost\n')
 
     def write(self, *names, name="f", **changed):
         """A findings file with these samples, or with one of `changed`'s in a sample's place."""
@@ -143,7 +143,7 @@ class Bench(walk_test.Bench):
 
     def tries(self, file):
         with contextlib.closing(sqlite3.connect(f"file:{file.with_suffix('.replay.db')}?mode=ro", uri=True)) as db:
-            return [(finding, Try(json.loads(sights), broke).saw(), Try(json.loads(sights)).early(RIGHT), picture) for finding, sights, broke, picture in
+            return [(finding, Try(json.loads(sights), broke=broke).saw(), Try(json.loads(sights)).early(RIGHT), picture) for finding, sights, broke, picture in
                     db.execute("SELECT finding, sights, broke, picture FROM try JOIN sitting ON sitting.id = sitting ORDER BY try.id")]
 
 
@@ -247,16 +247,28 @@ def looks_and_proof(b):
     for sights, broke, comes in (
             ([[0, 0, 0], [5, 0, 1], [9, 0, 0]], "", WRONG), ([[0, 0, 0], [5, 0, 1]], "x", WRONG), ([[0, 1, 0], [5, 0, 1]], "", WRONG), ([[0, 0, 1], [5, 1, 0]], "", WAVERED), ([[0, 1, 1], [5, 1, 0]], "", WAVERED),
             ([[0, 0, 1], [5, 1, 0]], "x", BROKE), ([[0, 1, 0]], "x", BROKE), ([[0, 1, 0], [5, 0, 0]], "", NEITHER), ([[0, 1, 0], [5, 1, 1]], "", BOTH), ([[-5, 0, 1]], "", NEITHER),
-            ([[-5, 0, 1], [0, 0, 1], [5, 0, 0]], "", NEITHER), ([[-5, 0, 1], [0, 0, 1]], "x", BROKE), ([[-5, 0, 1], [0, 0, 1]], "", WRONG)):
-        got = Try([[ms, bool(right), bool(wrong)] for ms, right, wrong in sights], broke).saw()
+            ([[-5, 0, 1], [0, 0, 1], [5, 0, 0]], "", NEITHER), ([[-5, 0, 1], [0, 0, 1]], "x", BROKE), ([[-5, 0, 1], [0, 0, 1]], "", WRONG),
+            # What was there right before the step, and goes, is the old page's.
+            ([[-5, 0, 1], [0, 0, 1], [5, 1, 0]], "", RIGHT), ([[-5, 0, 1], [0, 0, 1], [5, 1, 1], [9, 1, 0]], "", RIGHT), ([[-5, 0, 1], [0, 0, 1], [5, 0, 0], [9, 1, 0]], "", RIGHT),
+            ([[-5, 0, 1], [0, 0, 1], [5, 0, 0], [7, 0, 1], [9, 1, 0]], "", WAVERED), ([[-5, 0, 1], [0, 0, 1], [5, 1, 0], [9, 0, 1]], "", WRONG), ([[-9, 0, 1], [-5, 0, 0], [0, 0, 1], [5, 1, 0]], "", WAVERED)):
+        got = Try([[ms, bool(right), bool(wrong)] for ms, right, wrong in sights], broke=broke).saw()
         check(got == comes, f"{sights}{' and then it broke' * bool(broke)} is {comes}: {got}")
+
+    told = Try([[0, False, False], [300, True, False], [2800, False, False]]).why()
+    check(told == "what was expected went away after 2.5 s: look for something that stays", told)
+    stays, old = W._replace(sights=[[-9, True, False], *W.sights]), W._replace(sights=[[-9, False, True], *W.sights])
+    for tries, says in (([W, R, W, W], ""), ([W, stays, W], "nothing shows that the step did anything"), ([stays._replace(acted=True)] * 3, ""), ([old] * 3, "leave the step out"), ([EARLY, W, W, W], "")):
+        got = replay.remark(tries)
+        check(says in got and bool(says) == bool(got), f"what's said of a proof whose last step may have done nothing: {got!r}")
 
     secret = walk.Secrets(PW="hunter2")
     said = walk.brief("a \x1b]0;b\x07 \u202ec hun\u200eter\x1b2 \x01d\x02\nmore", secret)
     check(said == "a ]0;b c [PW] d", f"nothing that a terminal acts on is told, nor a secret that it was in {said!r}")
-    lines = [replay.flat(line) for line in ("Unsaved changes. Try again.", "12 charges, 3.5 kg", "Step 1", "Charge your card", "Not paid", "Re-opened, -1 item", "Un\u00adsent", "Cafe\u0301", "\u4fdd\u5b58\u3057\u307e\u3057\u305f")]
+    lines = [replay.flat(line) for line in ("Unsaved changes. Try again.", "12 charges, 3.5 kg", "Step 1", "Charge your card", "Not paid", "Re-opened, -1 item", "Un\u00adsent", "Cafe\u0301", "\u4fdd\u5b58\u3057\u307e\u3057\u305f",
+                                             "At 12:05, 1 234 seats, -$7 of .8, 6-9", "Room 42.")]
     for words, loose, whole in (("saved", 1, 0), ("unsaved changes", 1, 1), ("Try  AGAIN", 1, 1), ("2 charges", 1, 0), ("12 charges", 1, 1), ("5 kg", 1, 0), ("3.5 kg", 1, 1), ("1 charge", 0, 0), ("paid", 1, 1),
-                                ("opened", 1, 0), ("1 item", 1, 0), ("-1 item", 1, 1), ("sent", 1, 0), ("caf", 1, 0), ("cafe", 0, 0), ("caf\u00e9", 1, 1), ("\u4fdd\u5b58", 1, 1), ("nowhere", 0, 0)):
+                                ("opened", 1, 0), ("1 item", 1, 0), ("-1 item", 1, 1), ("sent", 1, 0), ("caf", 1, 0), ("cafe", 0, 0), ("caf\u00e9", 1, 1), ("\u4fdd\u5b58", 1, 1), ("nowhere", 0, 0),
+                                ("05", 1, 0), ("234 seats", 1, 0), ("1 234 seats", 1, 1), ("at 12", 1, 0), ("$7", 1, 0), ("8", 1, 0), ("6", 1, 0), ("9", 1, 0), ("room 42", 1, 1), ("4", 1, 0)):
         got = [replay.says(lines, words, how) for how in (False, True)]
         check(got == [loose, whole], f"{ascii(words)} is there {loose}, whole {whole}: {got}")
 
@@ -274,11 +286,14 @@ def looks_and_proof(b):
 
 def timelines(b):
     """On pages that change by themselves at random, before the last step and after it: never fixed if the fault was once
-    there after it, or what's expected before it; and fixed if neither was, and what's expected stays."""
+    there after it, but as the old page that goes, or what's expected before it; and fixed if neither was, and what's
+    expected stays."""
     rng, came, wrong = random.Random(5), collections.Counter(), []
     for _ in range(3000):
         clock, turns = [0.0], []
         sides = [[(rng.choice(["Saved", "Failed", "Unsaved", "", "Saved Failed"]), rng.uniform(0.25, 3)) for _ in range(rng.randrange(1, most))] for most in (3, 4)]
+        if (kind := rng.random()) < 0.5:       # a while passes before it answers, or it never does
+            sides[1].insert(0, (sides[0][-1][0], rng.uniform(0, 0.5) if kind < 0.4 else 99))
 
         def shown(since, until, sides=sides, turns=turns):
             """What the page said in this time."""
@@ -298,7 +313,9 @@ def timelines(b):
               mock.patch.object(replay, "do", lambda *_, clock=clock, turns=turns: turns.append(clock[0]) or [])):
             tried = replay.steps_of(page, case, "", {}, None, replay.HOLD_S, "")
         before, after = shown(0, turns[1]), shown(turns[1], clock[0])
-        spoiled = any("Failed" in said for said in after) or any("Saved" in said for said in before)
+        old = "Failed" in before[-1]
+        anew = [said for n, said in enumerate(after) if not old or not all("Failed" in one for one in after[:n + 1])]
+        spoiled = any("Failed" in said for said in anew) or old and not anew or any("Saved" in said for said in before)
         got = replay.answer([W] * 3, [tried] * 3, False)[0]
         came[got, spoiled] += 1
         if got == replay.FIXED and spoiled or got != replay.FIXED and not spoiled and sides[1][-1][0] == after[-1] == "Saved" and turns[1] + sum(s for _, s in sides[1][:-1]) < clock[0] - replay.HOLD_S:
@@ -311,7 +328,7 @@ def page(b):
     file = b.write("pay", "sound", "moved", "looks", "bare", name="page", looks=look, bare=SAMPLES["wide"])
     file.write_text(re.sub(r"\[finding.replay\](?!.*\[finding.replay\]).*", "", file.read_text(), flags=re.S).replace("About sound", odd))
     got = b.replay(file, b.old, "--prove")
-    check(got == 2 and "3 of 5 proven" in b.said and "not proven: looks, on one, build old: for a person to say" in b.said, f"what's for a person to say isn't proven {got} {b.said}")
+    check(got == 2 and "3 of 5 proven" in b.said and "not proven: looks, on one, build old: for a person to say" in b.said, f"what's for a person to say isn't proven {got} {b.said}{b.err}")
     out = b.tmp / "report"
     spoil = {"/sound": lambda page: page.replace("KEY", "Sound on"), "/rows": lambda page: page.replace(">Buy<", ">Get it<")}
     with mock.patch.object(Shop, "spoil", staticmethod(lambda path, page: (200, spoil.get(path, str)(page)))):
@@ -344,20 +361,19 @@ def page(b):
     with mock.patch.object(replay, "take", stop):
         got = b.replay(file, b.new, "--out", b.tmp / "stopped", build="newer")
     text = (b.tmp / "stopped/index.html").read_text()
-    check("the fault was on the page before the last step" in (out / "index.html").read_text(), "a proof whose last step may do nothing says so")
     check(got == 2 and "5 findings: 5 couldn't tell" in text and "<p>stopped</p>" in text and "not tried there" in text, f"a run that's stopped has its page, which says so {got}")
 
 
 def rule(b):
     """Every short row of tries, against the rule written a second time; and by how much chance can fool it."""
-    kinds = [R, W, EARLY, NO, AWAY, R._replace(changed=True)]
-    now_and_then = [W, W._replace(sights=[[-9, True, False], [0, False, True]]), W]
-    proofs = {"none": [], "cut": [W, W], "seldom": [R] * 10, "broke": [W, W, AWAY], "3 of 3": [W] * 3, "3 of 4": [W, R, W, W], "early": now_and_then}
-    differ, said, many = [], set(), {"3 of 3": 3, "early": 3, "3 of 4": 5}
+    signed = EARLY._replace(acted=True)
+    kinds = [R, W, EARLY, signed, NO, AWAY, R._replace(changed=True)]
+    proofs = {"none": [], "cut": [W, W], "seldom": [R] * 10, "broke": [W, W, AWAY], "3 of 3": [W] * 3, "3 of 4": [W, R, W, W], "signed": [W._replace(acted=True)] * 3}
+    differ, said, many = [], set(), {"3 of 3": 3, "signed": 3, "3 of 4": 5}
     for (name, by), n, seen in itertools.product(proofs.items(), range(6), (False, True)):
         for tries in itertools.product(kinds, repeat=n):
             got = replay.answer(by, [*tries], seen)
-            doubts = [None if t is R or t is EARLY and name == "early" else t for t in tries]
+            doubts = [None if t is R or t is signed and name == "signed" else EARLY if t is signed else t for t in tries]
             alike = n > 2 and doubts[-1] and doubts[-1] is doubts[-2] is doubts[-3]
             if name not in many or any(t.changed for t in tries):
                 want = replay.UNSURE
@@ -465,7 +481,14 @@ def fixed_is_fixed(b):
           f"on another that has them, each is still there, at the first try {got} {b.said}")
     for build in ("other", "old"):
         got = b.replay(file, b.new, "--only", "sound", build=build)
-        check(got == 2 and "seen on this very build before" in b.said and "fixed" not in b.said, f"no build it was seen on, or proven on, can show it fixed: {build} {got} {b.said}")
+        check(got == 2 and "seen on this very build before" in b.said and "another --build" in b.said and "fixed" not in b.said, f"no build it was seen on, or proven on, can show it fixed: {build} {got} {b.said}")
+    text, helper = file.read_text(), b.tmp / "ok.sh"
+    file.write_text(text.replace("Silence", "Quiet"))
+    helper.write_text(helper.read_text() + "true\n")
+    got = b.replay(file, b.new, build="new")
+    changed = [line.rpartition(" changed: ")[2] for line in b.said.splitlines()[:-1] if "aren't proven there. They were by build old" in line]
+    check(got == 2 and changed == ["the file ok.sh", "`right`"], f"what isn't proven any more says what changed {got} {b.said}")
+    file.write_text(text)
     path = file.with_suffix(".replay.db")
     path.unlink()
     got = b.replay(file, b.new, build="new")
@@ -500,6 +523,94 @@ def words(b):
             finally:
                 browser.quit()
         check(found == ["step 1", "charge your card"] * there, f"<body{body}> shows {found}")
+
+
+def acted(b):
+    """Whether what the last step does shows, where what's expected was there before it."""
+    page = "<h1>Cart</h1><button onclick=\"%s\">Add</button><p id=out></p><p style='height:3000px'></p>"
+    add, opens = {"name": "Add", "tap": "Add", "within": 2}, {"name": "Cart", "go": "/rows", **OPEN}
+    for what, does, last, comes in (
+            ("nothing says", "out.textContent = 'Added'", add, False), ("what it waits for came", "out.textContent = 'Added'", {**add, "see": "Added"}, True), ("it was there already", "", {**add, "see": "Cart"}, False),
+            ("it went", "this.remove()", {**add, "gone": {"css": "button"}}, True), ("a scroll", "", {"name": "Down", "scroll": 300}, True), ("a scroll and a dead button", "", {**add, "scroll": 300}, False)):
+        file = b.write("moved", name="acted", moved={"right": {"see": "Cart"}, "wrong": {"see": "Lost"}, "step": [opens, last]})
+        with mock.patch.object(Shop, "spoil", staticmethod(lambda path, _, does=does: (200, page % does))), mock.patch.object(replay, "MOST", replay.SHOWN):
+            b.replay(file, b.new, "--prove")
+        with contextlib.closing(sqlite3.connect(file.with_suffix(".replay.db"))) as db:
+            got = db.execute("SELECT acted FROM try").fetchall()
+        check([bool(n) for n, in got] == [comes] and [t[1:3] for t in b.tries(file)] == [(RIGHT, True)], f"{what}: {comes} {got} {b.tries(file)} {b.said}{b.err}")
+
+
+UNSEEN = {
+    "opacity": "<p style='opacity:0'>IT</p>", "in one of no opacity": "<div style='opacity:0'><p>IT</p></div>", "visibility": "<p style='visibility:hidden'>IT</p>", "display": "<p style='display:none'>IT</p>",
+    "off the page": "<p style='position:absolute;left:-9999px'>IT</p>", "above it": "<p style='position:absolute;top:-500px'>IT</p>", "off the window for good": "<p style='position:fixed;left:3000px'>IT</p>",
+    "a box of 1 px": "<p style='position:absolute;width:1px;height:1px;overflow:hidden'>IT</p>", "a box shut": "<div style='height:0;overflow:hidden'><p>IT</p></div>", "folded": "<details><summary>More</summary>IT</details>",
+    "another slide": "<div style='width:100px;overflow:hidden;white-space:nowrap'><span style='display:inline-block;width:100px'>1</span><span style='display:inline-block'>IT</span></div>",
+    "no size": "<p style='font-size:0'>IT</p>", "a choice not made": "<select><option>One<option>IT</select>"}
+SEEN = {
+    "plain": "<p>IT</p>", "further down": "<p style='margin-top:4000px'>IT</p>", "in a list that scrolls": "<div style='height:50px;overflow:auto'><p style='margin-top:400px'>IT</p></div>",
+    "a notice over it": "<div style='overflow:hidden;height:0'><p style='position:absolute;top:80px'>IT</p></div>", "fixed": "<p style='position:fixed;bottom:0'>IT</p>", "the choice made": "<select><option selected>IT</select>",
+    "contents": "<div style='display:contents'>IT</div>", "in a shadow": "<div><template shadowrootmode=open><p><slot></slot></p></template>IT</div>", "right to left": "<div dir=rtl>IT</div>"}
+
+
+def seen(b):
+    """Words, and what a selector picks, are there only where a person could see them."""
+    with lent(b) as got, walk.guarded({}) as guard:
+        browser = walk.Leased(got, guard)
+        try:
+            for how, page, there in ((how, page, there) for some, there in ((SEEN, True), (UNSEEN, False)) for how, page in some.items()):
+                browser.go("data:text/html," + urllib.parse.quote("<!doctype html><h1>Shop</h1>" + page.replace("IT", "<b>Saved</b>" if "option" not in page else "Saved")), 5)
+                found = [replay.saw(browser, [{"see": look}], [], None)[1] for look in ("Saved", {"css": "b"} if "option" not in page else "Saved")]
+                check(found == [there, there], f"{how}: {there}, by its words and by a selector {found}")
+        finally:
+            browser.quit()
+
+
+def mended_or_not(b, count=40, seed=11):
+    """Pages in the browser that are mended or not at random, each with a kind of fault that's common: none that isn't
+    mended is fixed, and each that is, is. Beside those that look mended: a button that does nothing, words that nobody
+    can see, an answer that comes and goes."""
+    rng, came, wrong = random.Random(seed), collections.Counter(), []
+    add = {"name": "Add", "tap": "Add", "within": 2}
+    # What's right and wrong, what the last step waits for; the page before it; and what the button shows when it's faulty, and mended.
+    kinds = {
+        "nothing comes of it": ("1 item", "0 items", {}, "0 items", "0 items", "1 item"),
+        "it does too much": ("1 item", "2 items", {}, "", "2 items", "1 item"),
+        "it breaks what was there": ("Your cart", "Failed", {"see": "Pressed"}, "Your cart", "Failed", "Your cart"),
+        "that, and nothing says it was pressed": ("Your cart", "Failed", {}, "Your cart", "Failed", "Your cart")}
+    with lent(b) as got, walk.guarded({}) as guard, mock.patch.object(replay, "HOLD_S", 0.8), mock.patch.object(replay, "REST_S", 0.3):
+        browser = walk.Leased(got, guard)
+
+        def tried(case, page):
+            with mock.patch.object(Shop, "spoil", staticmethod(lambda *_: (200, page))):
+                return replay.steps_of(browser, case, f"http://localhost:{b.new}", {}, None, replay.HOLD_S, "")
+        try:
+            for _ in range(count):
+                kind = rng.choice([*kinds])
+                right, fault, waits, first, faulty, mended = kinds[kind]
+                how = rng.choice(["mended", "mended", "mended", "faulty", "dead", "unseen", "it flashes", "no better"])
+                ms, hides = rng.randrange(0, 501), UNSEEN[rng.choice([u for u in UNSEEN if u not in ("folded", "a choice not made")])]
+
+                def page(after, first=first, ms=ms, waits=waits, pressed=True):
+                    """What each of `after` shows, one after the other, once it's answered."""
+                    says = "".join(f"setTimeout(() => {{ out.innerHTML = {json.dumps(what)}; }}, {ms + n * 800});" for n, what in enumerate(after))
+                    does = ("said.textContent = 'Pressed';" if waits or rng.random() < 0.5 else "") + says if pressed else ""
+                    return f"<h1>Shop</h1><button id=add>Add</button><p id=said></p><div id=out>{first}</div><script>add.onclick = () => {{ {does} }}</script>"
+                hidden = hides.replace("IT", right)
+                old, new = page([faulty]), {
+                    "mended": lambda mended=mended, too=rng.choice(["", "", hides.replace("IT", fault)]): page([mended + too]), "faulty": lambda faulty=faulty: page([faulty]), "dead": lambda: page([], pressed=False),
+                    "unseen": lambda hidden=hidden, first=first, right=right: page([hidden], first=first if first != right else hidden), "it flashes": lambda fault=fault, right=right: page(["", fault, right]), "no better": lambda hidden=hidden, fault=fault: page([hidden + fault])}[how]()
+                # What a step waits for isn't there after a dead one, which breaks it: without that, there's no telling.
+                case = mock.Mock(look=None, steps=[{"name": "Shop", "go": "/rows", **OPEN}, {**add, **waits}], right=[{"see": right}], wrong=[{"see": fault}], checks={})
+                by, now = tried(case, old), tried(case, new)
+                answer = replay.answer([by] * 3, [now] * 3, False)[0]
+                told = "nothing says" not in kind
+                came[how == "mended" and ("ordinary" if told else "can't be told"), answer] += 1
+                if (answer == replay.FIXED) != (how == "mended" and told) or by.saw() != WRONG:
+                    wrong.append((kind, how, ms, answer, by.sights, now))
+        finally:
+            browser.quit()
+    print(f"      {dict(came)}")
+    check(not wrong and all(came[key] > count / 20 for key in (("ordinary", replay.FIXED), (False, replay.STILL), (False, replay.UNSURE))), f"{len(wrong)} of {count} {wrong[:2]}")
 
 
 def nothing_broken_is_fixed(b, name, n):
@@ -556,13 +667,13 @@ def how_many(b):
         left = iter(most)
         with mock.patch.object(replay, "take", lambda *_: (next(left), None)):
             b.replay(file, b.old, "--prove")
-        with mock.patch.object(replay, "steps_of", lambda *args: Try([], f'"basket {args[-1]}" isn\'t on the page')):
+        with mock.patch.object(replay, "steps_of", lambda *args: Try([], broke=f'"basket {args[-1]}" isn\'t on the page')):
             b.replay(file, b.new, build="new")
     slow = [Try([[0, False, False], [ms, False, True]]) for ms in (900, 2500, 100)]
     for by, hold in (([W] * 3, 3), (slow, 5)):
         with mock.patch.object(replay, "proof_of", lambda *_, by=by: (1, by)), mock.patch.dict(os.environ, b.env):
             check(replay.plan(mock.Mock(prove=False), mock.Mock(), replay.cases(file, [])[-2][0], "one").hold == hold, f"what's expected has to stay for {hold} s")
-    check(len(b.tries(file)) == 15 and '"basket {run}" isn\'t on the page, in 3 of 3 tries' in b.said, f"the same reason is known in each try {b.said}")
+    check(len(b.tries(file)) == 15 and 'in 3 of 3 tries "basket {run}" isn\'t on the page' in b.said, f"the same reason is known in each try {b.said}")
 
 
 def made_of(b):
@@ -615,7 +726,7 @@ def orders(b):
     def of(finding, target):
         return state["look"] if finding == "sound" else state["helper"], target == "one" and state["target"]
     shown = {"old": [WRONG], "good": [RIGHT], "now and then": [WRONG, RIGHT], "rarely": [RIGHT, RIGHT, RIGHT, WRONG], "broken": [WRONG, BROKE], "gone": [BROKE], "shaky": [BROKE, RIGHT], "other": [RIGHT]}
-    did, seen, run, was, all_ = [], collections.Counter(), 0, None, [(f, t) for f in ("pay", "sound") for t in ("one", "two")]
+    did, seen, was, all_ = [], collections.Counter(), None, [(f, t) for f in ("pay", "sound") for t in ("one", "two")]
 
     def right_or_wrong(s):
         return not s["changed"] and not {*s["saws"]} - {RIGHT, WRONG}
@@ -647,7 +758,6 @@ def orders(b):
         if rng.random() < 0.2:
             edit(rng.choice([*edits]))
         event, at, count, now = rng.choice([None, None, "stop", "no browser", *edits]), rng.choice([1, 1, 2, rng.randrange(1, 14)]), 0, {}
-        run += was != (kind, build, site)     # one that was cut short is gone on with, if it's the last
         was, begun, first = None, dict(state), len(did)
 
         @contextlib.contextmanager
@@ -656,17 +766,18 @@ def orders(b):
             now["new"] = True
             yield {}
 
-        def take(got, case, *_, kind=kind, build=build, site=site, event=event, at=at, now=now, run=run, begun=begun):
+        def take(got, case, *_, kind=kind, build=build, site=site, event=event, at=at, now=now, begun=begun):
             nonlocal count, was
             count += 1
             if now.pop("new", False):
                 version = begun["look"] if case.id == "sound" else begun["helper"], now["target"] == "one" and now["one's"]
                 by = proven_by((case.id, now["target"]), version)
-                did.append({"kind": kind, "site": site, "changed": False, "of": (case.id, now["target"]), "build": build, "run": run, "version": version, "saws": [],
+                did.append({"kind": kind, "site": site, "changed": False, "ended": True, "of": (case.id, now["target"]), "build": build, "version": version, "saws": [],
                             "needs": needs(by) if by and kind == "replay" else 0})
             if event in ("stop", "no browser") and count >= at:
                 was = kind, build, site
-                raise KeyboardInterrupt if event == "stop" else replay.NoStart("none")
+                did[-1]["ended"] = False
+                raise KeyboardInterrupt if event == "stop" else replay.SessionError("none")
             if count == at and event:
                 edit(event)
             saws = did[-1]["saws"]
@@ -681,13 +792,10 @@ def orders(b):
         with mock.patch.object(replay, "leased", leased), mock.patch.object(replay, "take", take):
             got = b.replay(file, site, *["--prove"] * (kind == "prove"), on=on, build=build)
 
-        order = [(f, t) for t in on for f in ("pay", "sound")]
-        reached = order[:order.index(did[-1]["of"])] if was else order
         good_ones, faults = set(), set()
         for one in all_:
-            last = [s for s in did if (s["kind"], s["of"], s["build"]) == (kind, one, build) and whole(s) and (s["run"] == run or one[1] not in on and s["site"] == site)
-                    and (s["version"] == of(*one) or s in did[first:])][-1:]
-            if not last or last[0]["version"] != of(*one) or last[0]["changed"] or one[1] in on and one not in reached:
+            last = [s for s in did[first:] if s["of"] == one and whole(s)]
+            if not last or last[0]["version"] != of(*one) or last[0]["changed"]:
                 continue
             if kind == "prove" and good(last[0]):
                 good_ones.add(one)
@@ -700,16 +808,15 @@ def orders(b):
         def said(what, build=build):
             return {one for one in all_ if any(line.startswith(f"{what}: {one[0]}, on {one[1]}, build {build}: ") for line in b.said.splitlines())}
         right = (said("proven") | said("fixed"), said("still there")) == (good_ones, faults) and not said("fixed" if kind == "prove" else "proven")
-        twice = [s["of"] for s in did[first:] for o in did[:first] if (o["of"], o["run"], o["version"]) == (s["of"], run, s["version"]) and whole(o)]
         status = (len(good_ones) == 4 and not was, bool(faults)) == (got == 0, got == 1) or kind == "prove" and got == 1 and len(good_ones) < 4
         # Whatever else: once it was seen on a build, no later command makes it fixed there.
         right &= not any(s["of"] in said("fixed") and s["build"] == build and WRONG in s["saws"] for s in did)
-        if not right or twice or not status:
-            wrong.append((n, kind, build, on, event, at, sorted(good_ones), sorted(faults), twice, got, b.said, b.err))
-        seen.update({"proven" if kind == "prove" else "fixed": len(good_ones), "still there": len(faults), "gone on with": first and did[first - 1]["run"] == run, "cut short": bool(was),
-                     "changed": any(s["changed"] for s in did[first:]), "not given": any(t not in on for _, t in good_ones)})
+        if not right or not status:
+            wrong.append((n, kind, build, on, event, at, sorted(good_ones), sorted(faults), got, b.said, b.err))
+        seen.update({"proven" if kind == "prove" else "fixed": len(good_ones), "still there": len(faults), "cut short": bool(was),
+                     "changed": any(s["changed"] for s in did[first:])})
     check(not wrong, f"in {n + 1} commands only what one sitting shows is proven, or fixed {dict(seen)} {wrong[:2]}")
-    check(all(seen[what] > 9 for what in ("proven", "fixed", "still there", "gone on with", "cut short", "changed", "not given")), f"with enough of each {dict(seen)}")
+    check(all(seen[what] > 9 for what in ("proven", "fixed", "still there", "cut short", "changed")), f"with enough of each {dict(seen)}")
     for at, text in texts.items():
         at.write_text(text)
 
@@ -726,9 +833,7 @@ def kept(b):
         got = b.replay(file, b.old, "--prove")
     check(got == 2 and "stopped" in b.err and "\nnot proven: loud, on one, build old: not tried there, or not to the end" in b.said and len(b.tries(file)) == 4, f"stopped, and that's said {got} {b.said}")
     got = b.replay(file, b.old, "--prove")
-    check(got == 0 and [t[0] for t in b.tries(file)] == ["sound"] * 3 + ["loud"] * 4, f"what was whole is kept, and the one cut short begun again {got}")
-    got = b.replay(file, b.old, "--prove")
-    check(got == 0 and len(b.tries(file)) == 13, "a run that ended isn't gone on with")
+    check(got == 0 and [t[0] for t in b.tries(file)] == ["sound"] * 3 + ["loud"] + ["sound"] * 3 + ["loud"] * 3, f"the next begins anew {got}")
 
     path = file.with_suffix(".replay.db")
     path.chmod(0o644)
@@ -743,16 +848,17 @@ def kept(b):
     refused("cut off", pages[:len(pages) // 2], "malformed")
     refused("something else", b"not a database" * 99, "not a database")
     refused("empty", b"", "it's empty, or something else made it")
-    refused("of another version", pages[:60] + (9).to_bytes(4, "big") + pages[64:], "it's of version 9, not 1")
-    size, passed = int.from_bytes(pages[16:18], "big"), []
+    refused("of another version", pages[:60] + (9).to_bytes(4, "big") + pages[64:], "it's of version 9, not 1. Move it away")
+    path.write_bytes(pages)
+    size, passed, before = int.from_bytes(pages[16:18], "big"), [], b.tries(file)
     for n in range(len(pages) // size):
         path.write_bytes(pages[:n * size] + bytes(size) + pages[(n + 1) * size:])
         with contextlib.suppress(replay.SessionError):
             replay.Kept(path, False)
-            passed.append(n + 1)
-    check(not passed and n > 5, f"whichever of its {n + 1} pages is lost, it's refused {passed}")
+            if b.tries(file) != before:     # and not only part of a picture
+                passed.append(n + 1)
+    check(not passed and n > 5, f"whichever of its {n + 1} pages is lost, it's refused, or the tries are whole {passed}")
     path.write_bytes(pages)
-    before = b.tries(file)
     with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as db, mock.patch.object(replay, "WAIT_S", 0.2):
         db.execute("BEGIN IMMEDIATE")
         got = b.replay(file, b.old, "--prove")
@@ -775,8 +881,6 @@ def killed(b):
         had = len(b.tries(file))
         check(3 < had < 6 and proc.returncode == ends and ended((b.tmp / "pid").read_text()), f"{how.name} after {had} tries: it ends with {proc.returncode}, and its lease with it")
         check(ends < 0 or "stopped" in err and "proven: sound" in out and "not proven: loud" in out, f"and says how it stands {out}{err}")
-    got = subprocess.run([SB, "replay", *b.args(file, b.old, "--prove")], env=b.env, capture_output=True, text=True)
-    check(got.returncode == 0 and len(b.tries(file)) == had + 3 and "3 of 3 tries (tried 2" in got.stdout and got.stdout.count("(tried") == 1, f"and the next begins it again, and says which was there {got.stdout}{got.stderr}")
 
 
 def told(b):
@@ -794,18 +898,15 @@ def told(b):
     file = b.write("sound")
     with mock.patch.object(walk.Leased, "__init__", side_effect=replay.Silent("no browser today")) as begun:
         got = b.replay(file, b.old, "--prove")
-    check(got == 2 and begun.call_count == 3 and "didn't start, 3 times over: no browser today" in b.err and "not tried there" in b.said and not b.tries(file),
+    check(got == 2 and begun.call_count == 1 and "didn't start: no browser today" in b.err and "not tried there" in b.said and not b.tries(file),
           f"a browser that won't start is no try {got} {b.said}{b.err}")
-    file = b.write("sound", sound={**SAMPLES["sound"], "step": [{**step, "within": 500} for step in SAMPLES["sound"]["step"]]})
-    got = b.replay(file, b.old, "--prove")
-    check(got == 2 and "a target is lent for 2" in b.err and not b.tries(file), f"what the lease would end amid isn't begun {got} {b.err}")
     file = b.write("sound")
     with mock.patch.object(replay, "take", side_effect=ValueError("odd")):
         got = b.replay(file, b.old, "--prove")
     check(got == 2 and "odd" in b.err and not b.said, f"whatever else goes wrong says nothing of the findings {got} {b.said}{b.err}")
 
 
-GROUPS = {f.__name__: f for f in (looks_and_proof, timelines, rule, refused, made_of, orders, how_many, glances, words, proves, fixed_is_fixed, page, kept, killed, told)} | {
+GROUPS = {f.__name__: f for f in (looks_and_proof, timelines, rule, refused, made_of, orders, how_many, glances, words, seen, acted, mended_or_not, proves, fixed_is_fixed, page, kept, killed, told)} | {
     f"broken_{name}_{n}": functools.partial(nothing_broken_is_fixed, name=name, n=n) for name, s in SAMPLES.items() for n, _ in enumerate(s["step"], 1)}
 SIDE_BY_SIDE = 6
 
