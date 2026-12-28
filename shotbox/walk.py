@@ -69,7 +69,9 @@ return [inmost, inmost.map((e) => e.localName + (e.id && '#' + e.id)), off.lengt
 """
 WORDS = SCRIPT + r"""
 const shown = all(document).filter((e) => e.shadowRoot).flatMap((e) => [...e.shadowRoot.children]).filter(seen);
-return [document.body, ...shown].map((e) => flat(e?.innerText)).join('\n');
+/* Of a page that isn't drawn, innerText is all it's made of, its scripts too. */
+const body = [document.body].filter((e) => e && (e.checkVisibility() || getComputedStyle(e).display === 'contents'));
+return [...body, ...shown].map((e) => flat(e.innerText)).join('\n');
 """
 # All a picture could show of what was typed.
 SHOWN = SCRIPT + r"""
@@ -434,6 +436,12 @@ SHAPES = {
 }
 
 
+def read_checks(path, checks):
+    for key, value in checks.items() if isinstance(checks, dict) else [("checks", checks)]:
+        if key not in CHECKS or not CHECKS[key][0](value):
+            raise SessionError(f"{path}: checks: {key} is " + (CHECKS[key][1] if key in CHECKS else "nothing known"))
+
+
 def read(path):
     """The walk's site, steps and checks, or why it can't be one."""
     walk = targets.toml(path)
@@ -443,9 +451,16 @@ def read(path):
         raise SessionError(f"{path}: a walk is a site and one [[step]] or more, and maybe [checks] and what makes "
                            "a page ready, in JavaScript, and nothing else")
     if checks is not None:
-        for key, value in checks.items() if isinstance(checks, dict) else [("checks", checks)]:
-            if key not in CHECKS or not CHECKS[key][0](value):
-                raise SessionError(f"{path}: checks: {key} is " + (CHECKS[key][1] if key in CHECKS else "nothing known"))
+        read_checks(path, checks)
+    read_steps(path, site, steps)
+    if urlsplit(site).scheme not in ("http", "https") or not urlsplit(site).hostname:
+        raise SessionError(f"{path}: site is an address, http:// or https://")
+    for step in steps if ready else []:
+        step["ready"] = ready
+    return site, steps, checks
+
+
+def read_steps(path, site, steps):
     for n, step in enumerate(steps, 1):
         def no(why, n=n):
             raise SessionError(f"{path}: step {n}: {why}")
@@ -475,11 +490,6 @@ def read(path):
             no("one apart needs a go of its own")
         if urlsplit(urljoin(site, step.get("go", "")))[:2] != urlsplit(site)[:2]:
             no("go leaves the site")
-    if urlsplit(site).scheme not in ("http", "https") or not urlsplit(site).hostname:
-        raise SessionError(f"{path}: site is an address, http:// or https://")
-    for step in steps if ready else []:
-        step["ready"] = ready
-    return site, steps, checks
 
 
 def until(seconds, attempt):
@@ -625,12 +635,18 @@ def opened(browser, url, within, ready):
         browser.mark(what, {n: [x + across, y + down] for n, (x, y) in was.items()}, now)
 
 
-def look(browser, at, there, within):
+def is_there(browser, at):
     if isinstance(at, dict):
-        found, called = bool(browser.run(CHOSEN, at["css"], True, None)), at["css"]
-    else:
-        found, called = " ".join(at.split()).lower() in browser.run(WORDS), f'"{at}"'
-    if found != there:
+        return bool(browser.run(CHOSEN, at["css"], True, None))
+    # A number isn't there because a longer one is.
+    words = " ".join(at.split()).lower()
+    before, after = r"(?<!\d)(?<!\d[.,])" * words[0].isdigit(), r"(?!\d|[.,]\d)" * words[-1].isdigit()
+    return bool(re.search(before + re.escape(words) + after, browser.run(WORDS)))
+
+
+def look(browser, at, there, within):
+    if is_there(browser, at) != there:
+        called = at["css"] if isinstance(at, dict) else f'"{at}"'
         wrong = "isn't" if there else "is still"
         raise Broken(f"{called} {wrong} on the page after {within} s")
 
