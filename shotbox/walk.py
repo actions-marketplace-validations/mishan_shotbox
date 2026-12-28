@@ -69,9 +69,7 @@ return [inmost, inmost.map((e) => e.localName + (e.id && '#' + e.id)), off.lengt
 """
 WORDS = SCRIPT + r"""
 const shown = all(document).filter((e) => e.shadowRoot).flatMap((e) => [...e.shadowRoot.children]).filter(seen);
-/* Of a page that isn't drawn, innerText is all it's made of, its scripts too. */
-const body = [document.body].filter((e) => e && (e.checkVisibility() || getComputedStyle(e).display === 'contents'));
-return [...body, ...shown].map((e) => flat(e.innerText)).join('\n');
+return [document.body, ...shown].map((e) => flat(e?.innerText)).join('\n');
 """
 # All a picture could show of what was typed.
 SHOWN = SCRIPT + r"""
@@ -557,14 +555,16 @@ def is_ready(browser, ready):
         raise Broken(f"the page never was ready: {ready}")
 
 
-def do(browser, site, step, secrets, folder, slow):
-    """Take a step, and say what was wrong with it all the same."""
-    within, scope, marks = step.get("within", WITHIN), step.get("in"), browser.marks
+def do(browser, site, step, secrets, folder, slow, glance=lambda acted: None):
+    """Take a step, and say what was wrong with it all the same. `glance` is
+    called whenever we wait, with whether the step has acted yet."""
+    within, scope, marks, acted = step.get("within", WITHIN), step.get("in"), browser.marks, False
 
     def places(what):
         """Where they are once they rest, as a scroll or an animation may still run."""
         before, end = None, time.monotonic() + within
         while time.monotonic() < end:
+            glance(acted)
             now = browser.run(PLACES, what)
             if now and now == before:
                 return {name: at for name, *at in now}
@@ -573,6 +573,7 @@ def do(browser, site, step, secrets, folder, slow):
         raise Broken(f"{what} never came to rest in {within} s" if before else f"nothing on the page is {what}")
 
     def tap():
+        glance(False)
         it = the_one(browser, step["tap"], PRESSED, scope)
         # The driver's own click is a mouse's, whose place is settled as it comes
         # down: only a finger's click goes to what has moved there since.
@@ -591,6 +592,7 @@ def do(browser, site, step, secrets, folder, slow):
         text = step["type"]
 
         def enter():
+            glance(False)
             field = the_one(browser, step["into"], FIELD, scope)
             if isinstance(text, dict) and not browser.is_password(field):
                 raise Broken("a secret goes only into a password field, and this isn't one")
@@ -607,14 +609,16 @@ def do(browser, site, step, secrets, folder, slow):
         browser.scroll(step["scroll"])
 
         def scrolled():
+            glance(True)
             if not any((now - then) * step["scroll"] > 0 for then, now in zip(was, browser.run(tops, under))):
                 raise Broken("the scroll moved nothing")
         until(within, scrolled)
+    acted = True
     for what, there in (("see", True), ("gone", False)):
         if what in step:
-            until(within, lambda at=step[what], there=there: look(browser, at, there, within))
+            until(within, lambda at=step[what], there=there: [glance(True), look(browser, at, there, within)])
     if "after" in step:
-        until(within, lambda: command(step["after"], max(within, 60), folder))
+        until(within, lambda: [glance(True), command(step["after"], max(within, 60), folder)])
     found = []
     if still:
         found = moved(marks[still], places(still))
@@ -635,18 +639,12 @@ def opened(browser, url, within, ready):
         browser.mark(what, {n: [x + across, y + down] for n, (x, y) in was.items()}, now)
 
 
-def is_there(browser, at):
-    if isinstance(at, dict):
-        return bool(browser.run(CHOSEN, at["css"], True, None))
-    # A number isn't there because a longer one is.
-    words = " ".join(at.split()).lower()
-    before, after = r"(?<!\d)(?<!\d[.,])" * words[0].isdigit(), r"(?!\d|[.,]\d)" * words[-1].isdigit()
-    return bool(re.search(before + re.escape(words) + after, browser.run(WORDS)))
-
-
 def look(browser, at, there, within):
-    if is_there(browser, at) != there:
-        called = at["css"] if isinstance(at, dict) else f'"{at}"'
+    if isinstance(at, dict):
+        found, called = bool(browser.run(CHOSEN, at["css"], True, None)), at["css"]
+    else:
+        found, called = " ".join(at.split()).lower() in browser.run(WORDS), f'"{at}"'
+    if found != there:
         wrong = "isn't" if there else "is still"
         raise Broken(f"{called} {wrong} on the page after {within} s")
 
@@ -684,12 +682,17 @@ def look_over(browser, checks):
     return [*dict.fromkeys(found)], missed
 
 
+def plain(text):
+    """Without what a terminal acts on, or what turns the order of what's read."""
+    return re.sub(r"[\x00\x03-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]", "", text)
+
+
 def brief(text, secrets):
     """Shortened only once secrets are out of it: part of one is still telling."""
     def short(s, most):
         return s if len(s) <= most else s[:most - 3] + "..."
-    said = secrets.clean(text).split("\n")[0]     # a driver's stack follows
-    return short(re.sub("\x01(.*?)\x02", lambda m: short(m[1], LONG[0]), said), LONG[1])
+    said = secrets.clean(plain(text)).split("\n")[0]     # a driver's stack follows
+    return short(re.sub("[\x01\x02]", "", re.sub("\x01(.*?)\x02", lambda m: short(m[1], LONG[0]), said)), LONG[1])
 
 
 def picture(browser, secrets, path):
