@@ -57,7 +57,10 @@ section.page { background: var(--card); border-radius: 12px; padding: 12px; marg
 .side figcaption b { padding: 2px 10px; border-radius: 6px; font-size: .875rem; background: #1c1c1e; color: #fff; border: 1px solid #fff }
 .side.after figcaption b { background: #ffd54a; color: #1c1c1e; border-color: #1c1c1e }
 .win { position: relative; overflow: hidden; border: 1px solid var(--line); background: repeating-linear-gradient(45deg, var(--void) 0 6px, var(--card) 6px 12px) }
-.win img { position: absolute; display: block; height: auto; max-width: none; -webkit-user-drag: none }
+.pic { position: absolute; background: var(--card) }
+.pic img { display: block; width: 100%; height: 100%; -webkit-user-drag: none }
+.note { position: absolute; inset: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; align-content: center; align-items: center; justify-content: center; margin: 0; padding: 8px; color: var(--soft); background: var(--card) }
+.note:empty, .win:has(.note:not(:empty)) .mark { display: none }
 .mark { position: absolute; outline: 2px solid #e0219b; box-shadow: 0 0 0 3px #fff; pointer-events: none }
 [data-how=slide] .side.after figcaption { justify-content: end }
 [data-how=slide] .stage { cursor: ew-resize }
@@ -117,6 +120,28 @@ const script = () =>
         const back = arrow(-1, 'Previous change', 'M13 3 6 10l7 7'), next = arrow(1, 'Next change', 'M7 3l7 7-7 7');
         const where = make('p'), which = make('span'), notes = make('div'), whole = make('p');
 
+        /* A picture and what's said till it's there, which are kept, so that a
+           press doesn't load it again. Its size is on it before it's loaded: a
+           browser that loads what's near the window finds one of no height far
+           off, as its place is far down it. Nor is it drawn later than the rest
+           once it's loaded, as one decoded meanwhile is. */
+        const pictures = new Map();
+        const picture = (s) =>
+        {
+            const src = view.pictures[s], kept = pictures.get(src);
+            if (kept)
+                return kept;
+            const note = make('div', { className: 'note', textContent: 'Loading' });
+            const img = make('img', { loading: 'lazy', decoding: 'sync', draggable: false, alt: `${names[s]}: ${view.page}, ${view.at}`, src,
+                onload: () => note.replaceChildren(),
+                onerror: () => note.replaceChildren('This picture didn\'t load.', label(make('button', { type: 'button', textContent: 'Try again',
+                    /* Not a tap on the picture, to see the other side. */
+                    onpointerdown: (e) => e.stopPropagation(),
+                    onclick: () => { note.textContent = 'Loading'; img.src = src; } }), 'Try again')) });
+            const made = [make('div', { className: 'pic' }, img), note];
+            pictures.set(src, made);
+            return made;
+        };
         const show = (s) =>
         {
             const how = document.body.dataset.how;
@@ -145,10 +170,10 @@ const script = () =>
             for (const [s, key] of ['before', 'after'].entries())
             {
                 const y = near ? at[key].y - above : 0;
-                const img = make('img', { src: view.pictures[s], loading: 'lazy', decoding: 'async', draggable: false,
-                    alt: `${names[s]}: ${view.page}, ${view.at}`, style: { left: percent(-x, width), top: percent(-y, height), width: percent(view.widths[s], width) } });
+                const [pic, note] = picture(s);
+                Object.assign(pic.style, { left: percent(-x, width), top: percent(-y, height), width: percent(view.widths[s], width), height: percent(view.heights[s], height) });
                 wins[s].style.aspectRatio = `${width} / ${height}`;
-                wins[s].replaceChildren(img, ...places.map((p) => make('div', { className: 'mark',
+                wins[s].replaceChildren(pic, note, ...places.map((p) => make('div', { className: 'mark',
                     style: { left: percent(p.x - x, width), top: percent(p[key].y - y, height), width: percent(p.width, width), height: percent(p[key].height, height) } })));
             }
 

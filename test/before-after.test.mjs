@@ -18,7 +18,7 @@ import { beforeAfter, layout } from '../node/index.mjs';
 import { compare } from '../node/compare-page.mjs';
 import { readShots } from '../node/flows/shots.mjs';
 import { doubtsOf } from '../node/verdict.mjs';
-import { both, browser, dir, go, join, opened, photo, run, sale, scrolled, shell, spread, test, words } from './before-after.mjs';
+import { bar, both, browser, dir, go, join, opened, photo, run, sale, scrolled, shell, spread, test, words } from './before-after.mjs';
 
 test('before-after: each kind of change is found, the most changed first, and only those', async () =>
 {
@@ -108,6 +108,92 @@ test('compare: every pixel that differs is in a place, and the same picture has 
         assert.equal((await page.evaluate(compare, { before, after: { ...after, masks }, most: 99 })).pixels, 0, 'masked on one side');
     }
     await page.close();
+});
+
+test('compare: empty rows are only those empty to the end of a wider page, and count for no more than they are', async () =>
+{
+    const page = await browser.newPage();
+    const [narrow, longer, wide] = await page.evaluate(() => Promise.all([[390, 600], [390, 608], [780, 800, 500, 700]].map(async ([width, height, x, y]) =>
+    {
+        const at = new OffscreenCanvas(width, height).getContext('2d');
+        at.fillStyle = '#fff';
+        at.fillRect(0, 0, width, height);
+        at.fillStyle = 'teal';
+        at.fillRect(x ?? 0, y ?? 0, 20, 20);
+        return btoa(String.fromCharCode(...new Uint8Array(await (await at.canvas.convertToBlob()).arrayBuffer())));
+    })));
+    const against = (after) => page.evaluate(compare, { before: { png: narrow, masks: [] }, after: { png: after, masks: [] }, most: 99 });
+    const { places } = await against(wide), more = await against(longer);
+    await page.close();
+    assert.ok(places.some((p) => p.x <= 500 && p.x + p.width >= 520 && p.after.y <= 700 && p.after.y + p.after.height >= 720), JSON.stringify(places));
+    assert.deepEqual([more.pixels, more.places.map((p) => p.pixels)], [3120, [3120]]);
+});
+
+test('before-after: empty rows that only one side has stretch no mark, and are one where nothing else is near', async () =>
+{
+    const foot = (size) => `<i style="display:block;width:${size}px;height:9px;background:teal"></i>`, gap = (n) => `<div style="height:${n}px"></div>`;
+    const { changed } = await both(
+        { block: words(30), beside: words(30) + foot(60) + gap(200) + words(9, 40), alone: words(9) + gap(200) + words(30, 9) + foot(60) },
+        { block: words(9) + foot(60) + gap(90) + foot(80) + words(21, 9), beside: words(30) + foot(61) + gap(20) + words(9, 40), alone: words(9) + gap(20) + words(30, 9) + foot(61) });
+    const places = (name) => changed.find((v) => v.page === name).places.map(({ before, after }) => [before.height, after.height]);
+
+    assert.ok(places('beside').length === 1 && places('beside')[0].every((h) => h > 0 && h <= 24), JSON.stringify(places('beside')));
+    assert.ok(changed.find((v) => v.page === 'beside').places[0].pixels < 20, 'as big as what differs in it');
+    assert.ok(places('block').length === 1 && places('block')[0][1] >= 108, `one part, with what's empty in it: ${JSON.stringify(places('block'))}`);
+    assert.ok(places('alone').length === 2 && places('alone')[0][0] >= 176 && places('alone')[1].every((h) => h > 0 && h <= 24), JSON.stringify(places('alone')));
+});
+
+test('before-after: what a bar at the foot covers in the whole page is shown and outlined, and the bar is no change where the page got longer', async () =>
+{
+    const page = (first, under, rows = 60) => `<h1>${first}</h1>${words(rows)}<p style="position:absolute;top:860px">Sale in ${under}</p>
+        <div style="height:60px"></div>`, sticky = (body) => `<main>${body}<nav style="position:sticky;bottom:0;height:60px;background:#ccc">Home</nav></main>`;
+    const fixed = (body, name = 'Home') => `${body}${bar('bottom:0').replace('Home', name)}`;
+    const sites = ['one', 'two'].map((side, n) => ({
+        under: fixed(page('Shop', side)), both: fixed(page(side, side)), sticky: sticky(page(side, side)),
+        longer: fixed(page('Shop', 'May', 60 + 9 * n)), renamed: fixed(page(side, 'May'), side) }));
+    const { changed, doubted } = await both(...sites);
+    const at = (name) => changed.find((v) => v.page === name).places.map(({ after }) => after.y).sort((p, q) => p - q);
+
+    assert.deepEqual([doubted, changed.length], [[], 5]);
+    for (const name of ['both', 'sticky'])
+        assert.ok(at(name).length === 2 && Math.abs(at(name)[1] - 860) <= 24, JSON.stringify([name, at(name)]));
+    assert.equal(at('longer').length, 1, JSON.stringify(at('longer')));
+    assert.ok(at('renamed').length === 2 && at('renamed')[1] > 1500, `the bar itself, once, at the end: ${JSON.stringify(at('renamed'))}`);
+});
+
+test('before-after: what\'s masked in a bar at the foot is masked where the bar is shown', async () =>
+{
+    const site = (first, who) => ({ a: `<h1>${first}</h1>${words(60)}<div style="height:60px"></div>${bar('bottom:0').replace('Home', `<b class="who" style="float:left">${who}</b>`)}` });
+    const { changed } = await both(site('one', 'Al'), site('two', 'Alexandra'), { mask: [{ selector: '.who', reason: 'who is on' }] });
+    assert.deepEqual(changed.map((v) => v.places.map(({ after }) => after.y < 100)), [[true]], JSON.stringify(changed[0]?.places));
+});
+
+test('before-after: a page isn\'t altered for its pictures: what it sees of itself, and its own animations, are as they were', async () =>
+{
+    const told = [], page = `<style>header:not([style]) { background: gold }</style>${words(60)}<div style="height:60px"></div>
+        <main><header style="position:sticky;bottom:60px">Shop</header></main><header class="stuck">Shop</header>${bar('bottom:0')}
+        <style>.stuck { position: sticky; bottom: 60px }</style><script>
+            const nav = document.querySelector('nav'), was = {};
+            const same = (what, is) => { if ((was[what] ??= is) !== is) tell('nav: ' + what + ' ' + is); };
+            new MutationObserver((all) => all.forEach((m) => tell(m.target.localName + ' has another ' + m.attributeName))).observe(document.body, { attributes: true, childList: true, subtree: true });
+            /* Chromium may have the window 1 x 1 px for a moment as it draws the first picture. */
+            new IntersectionObserver((all) => all.forEach((e) => e.rootBounds.width > 1 && same('in sight', String(e.isIntersecting)))).observe(nav);
+            new ResizeObserver((all) => all.forEach((e) => same('height', e.contentRect.height))).observe(nav);
+            const slide = nav.animate({ translate: '0 -60px' }, { duration: 100, fill: 'forwards' });
+            slide.onremove = slide.oncancel = () => tell('its animation is gone');
+            onscroll = () => { if (nav.getAnimations().length !== 1) tell('it has other animations'); };
+            onload = () => tell('here');
+        </script>`;
+    const { views } = await run({ a: page }, {}, ['a'], {}, (context) => context.exposeBinding('tell', (_, what) => told.push(what)));
+    assert.ok(told.length && views[0].windows.length > 2);
+    assert.deepEqual([...new Set(told)], ['here']);
+});
+
+test('before-after: a bar that an animation of its own has moved elsewhere is changed', async () =>
+{
+    const page = (to) => ({ a: `${words(60)}${bar('bottom:0')}<script>document.querySelector('nav').animate({ translate: '0 ${to}px' }, { duration: 100, fill: 'forwards' })</script>` });
+    const { changed } = await both(page(-60), page(-75));
+    assert.equal(changed.length, 1);
 });
 
 test('before-after: two runs of one build have no changes, however slow its server', async () =>
@@ -521,6 +607,69 @@ test('before-after: flips by a tap, a swipe and the keyboard, in the same place'
         await page.setViewportSize({ width: 390, height: 844 });
         await page.locator('.side.before[hidden]').waitFor({ state: 'attached' });
     });
+});
+
+/* A place's picture reaches far over its window, by more than a browser looks ahead. */
+test('before-after: a picture a long way down its page comes before it\'s scrolled to, at any width', async () =>
+{
+    const lines = (n) => words(90).replace('Line 80 ', `${'Row'.repeat(n)} 80 `);
+    const result = await both({ a: photo(48) + words(60), b: photo(48) + words(60), c: lines(1) }, { a: photo(300) + words(60), b: photo(300) + words(60), c: lines(2) });
+    for (const width of [360, 448, 799])
+        await opened(result, { viewport: { width, height: 844 } }, async (page) =>
+        {
+            const far = page.locator('section.page').last();
+            assert.ok((await far.locator('.win').last().boundingBox()).y > 844 && (await far.locator('.mark').last().evaluate((e) => e.offsetTop)) > 0);
+            await page.waitForFunction(() => [...document.querySelectorAll('section.page:last-of-type .win img')].every((i) => i.naturalWidth), null, { timeout: 5000 })
+                .catch(() => assert.fail(`not asked for at ${width} px`));
+        });
+});
+
+test('before-after: a picture on its way says so, one that failed can be tried again, and only what isn\'t there is striped', async () =>
+{
+    const result = await both({ a: words(3) }, { a: words(60) }), root = path.dirname(result.index), context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    let come, times = 0;
+    const slow = new Promise((ok) => { come = ok; });
+    try
+    {
+        await context.route('**/*', async (r) =>
+        {
+            const file = new URL(r.request().url()).pathname.slice(1) || 'index.html';
+            if (/before/.test(file) && !times++)
+                return r.fulfill({ status: 503 });
+            if (/after/.test(file))
+                await slow;
+            return r.fulfill({ path: path.join(root, file) });
+        });
+        const page = await context.newPage(), win = page.locator('.side:not([hidden]) .win'), drawn = () => win.locator('img').evaluate((i) => i.naturalWidth > 0 && getComputedStyle(i).visibility === 'visible');
+        await page.goto('https://report.test/');
+        assert.equal(await win.innerText(), 'Loading');
+        assert.equal(await win.locator('.mark').first().isVisible(), false);
+
+        await page.getByRole('button', { name: 'Before: a' }).click();
+        await win.getByText('This picture didn\'t load.').waitFor();
+        await win.getByRole('button', { name: 'Try again' }).click();
+        await win.locator('.mark').first().waitFor();
+        assert.deepEqual([await win.innerText(), await drawn(), times], ['', true, 2], 'and it\'s still the same side');
+
+        await page.getByRole('button', { name: 'After: a' }).click();
+        assert.equal(await win.innerText(), 'Loading');
+        come();
+        await win.locator('.mark').first().waitFor();
+        assert.deepEqual([await win.innerText(), await drawn()], ['', true]);
+
+        /* The older page is shorter than the newer: striped is what's under it, and no more. */
+        await page.getByRole('radio', { name: 'Whole page' }).check();
+        const { before: [has, all], after } = await page.evaluate(() => Object.fromEntries(['before', 'after'].map((name) =>
+            [name, [`.${name} .pic`, `.${name} .win`].map((at) => document.querySelector(at).getBoundingClientRect().height)])));
+        assert.ok(has < all / 2, `${has} of ${all}`);
+        assert.ok(Math.abs(after[0] - after[1]) < 3, `${after}`);
+        assert.notEqual(await page.locator('.after .pic').evaluate((e) => getComputedStyle(e).backgroundColor), 'rgba(0, 0, 0, 0)');
+    }
+    finally
+    {
+        come();
+        await context.close();
+    }
 });
 
 test('before-after: without scripts, each view\'s pictures are a link away', async () =>

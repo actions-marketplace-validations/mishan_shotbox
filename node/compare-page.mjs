@@ -53,11 +53,13 @@ export const compare = async ({ before, after, most, cut = false }) =>
             flat &&= data[i] === first;
         }
         if (flat)
-            plain.set(h, (plain.get(h) ?? 0) + 1);
+            plain.set(h >>> 0, (plain.get(h >>> 0) ?? 0) + 1);
         return h;
     }));
     /* The page's own background: most of its rows of one color are that. */
     const [ground] = [...plain].reduce((p, q) => q[1] > p[1] ? q : p, [null, 0]);
+    /* To its end, where that page is the wider one. */
+    const blank = (page, hashes, y) => hashes[y] === ground && page.data.subarray(y * width + shared, y * width + page.width).every((v) => v === page.data[y * width]);
     const once = (list) =>
     {
         const at = new Map();
@@ -160,8 +162,19 @@ export const compare = async ({ before, after, most, cut = false }) =>
         /* Where in each line of cells there's more than one color: what's put
            in is as wide as what's drawn in it, not as the page. */
         const drawn = Array.from({ length: lines }, () => [across, -1]);
+        /* And which side what differs is from: 1, 2, or 3 for both, and 0 for
+           nothing but `empty' rows, of the page's background. */
+        const sides = new Uint8Array(lines), empty = new Uint8Array(lines);
         let pixels = 0, half = null;
         for (const [n, [y, z]] of rows.entries())
+        {
+            const side = y >= 0 && z >= 0 || !(y < 0 ? blank(b, hb, z) : blank(a, ha, y)) ? (y >= 0) | (z >= 0) << 1 : 0;
+            if (!side && !skip(n))
+            {
+                empty[n / CELL | 0]++;
+                pixels += width;
+                continue;
+            }
             for (let x = skip(n) ? width : 0; x < width; x++)
             {
                 if (y >= 0 && z >= 0 && !a.data[y * width + x] !== !b.data[z * width + x])
@@ -174,13 +187,15 @@ export const compare = async ({ before, after, most, cut = false }) =>
                     const line = n / CELL | 0, c = x / CELL | 0;
                     pixels++;
                     cells[line * across + c]++;
+                    sides[line] |= side;
                     if (y >= 0 && z >= 0 || (y < 0 ? b.data[z * width + x] !== b.data[z * width] : a.data[y * width + x] !== a.data[y * width]))
                         drawn[line] = [Math.min(drawn[line][0], c), Math.max(drawn[line][1], c)];
                 }
             }
-        return { rows, cells, drawn, pixels, half };
+        }
+        return { rows, cells, drawn, sides, empty, pixels, half };
     };
-    let found = count(rows, rounded), rounding = [...rows.keys()].filter((n) => rounded(n) && (rows[n][0] < 0 ? hb[rows[n][1]] : ha[rows[n][0]]) !== ground);
+    let found = count(rows, rounded), rounding = [...rows.keys()].filter((n) => rounded(n) && !(rows[n][0] < 0 ? blank(b, hb, rows[n][1]) : blank(a, ha, rows[n][0])));
     /* With nothing else, a pixel more is the change. */
     if (!found.pixels)
         [found, rounding] = [count(rows, () => false), []];
@@ -191,24 +206,39 @@ export const compare = async ({ before, after, most, cut = false }) =>
         if (straight.pixels <= found.pixels)
             [found, rounding] = [straight, []];
     }
-    const { cells, drawn, pixels, half } = found;
-
-    const places = [];
+    const { cells, drawn, sides, empty, pixels, half } = found;
+    /* Background between two parts of what's in only one is a part of it too.
+       Other such rows are told by the place they're next to, and are none of
+       its size. */
     for (let c = 0; c < cells.length; c++)
+        if (!sides[c / across | 0])
+            cells[c] = empty[c / across | 0] * Math.min(CELL, width - c % across * CELL);
+    for (let n = 0, from = 0; n < sides.length; n++)
+        if (sides[n])
+        {
+            if (from && sides[n] !== 3 && sides[from - 1] === sides[n])
+                sides.fill(sides[n], from, n);
+            from = n + 1;
+        }
+
+    const places = [], bare = (c) => !sides[c / across | 0], all = [...cells.keys()].filter((c) => cells[c]);
+    for (const c of [...all.filter((c) => !bare(c)), ...all.filter(bare)])
     {
         if (!cells[c])
             continue;
+        const own = bare(c);
         let left = across, right = 0, top = cells.length, bottom = 0, count = 0;
         const todo = [c];
-        const take = (n) => { count += cells[n]; cells[n] = 0; };
+        const take = (n) => { count += own || !bare(n) ? cells[n] : 0; cells[n] = 0; };
         take(c);
         while (todo.length)
         {
             const n = todo.pop(), x = n % across, y = n / across | 0;
-            [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
+            if (own || !bare(n))
+                [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
             for (let v = Math.max(0, y - REACH); v <= y + REACH && v * across < cells.length; v++)
                 for (let u = Math.max(0, x - REACH); u <= Math.min(across - 1, x + REACH); u++)
-                    if (cells[v * across + u])
+                    if (cells[v * across + u] && (!bare(n) || bare(v * across + u)))
                     {
                         take(v * across + u);
                         todo.push(v * across + u);
@@ -229,6 +259,21 @@ export const compare = async ({ before, after, most, cut = false }) =>
     }
     places.sort((p, q) => q.pixels - p.pixels);
     return { pixels, rounding: rounding.map((n) => found.rows[n].find((y) => y >= 0)), masked: half && { x: half[0], y: half[1], width: half[2] - half[0] + 1, height: half[3] - half[1] + 1 }, places: places.slice(0, most), more: Math.max(0, places.length - most) };
+};
+
+/* A PNG with rows of others put over it, each `height' of them from `y' to `to'. */
+export const patched = async ({ png, patches }) =>
+{
+    const read = async (it) => createImageBitmap(await (await fetch(`data:image/png;base64,${it}`)).blob());
+    const base64 = (blob) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.readAsDataURL(blob); });
+    const picture = await read(png), canvas = new OffscreenCanvas(picture.width, picture.height), at = canvas.getContext('2d');
+    at.drawImage(picture, 0, 0);
+    for (const { png, y, to, height } of patches)
+    {
+        const from = await read(png);
+        at.drawImage(from, 0, y, from.width, height, 0, to, from.width, height);
+    }
+    return base64(await canvas.convertToBlob());
 };
 
 /* Whether a PNG is of one color. */
