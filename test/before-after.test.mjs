@@ -564,6 +564,69 @@ test('before-after: flips by a tap, a swipe and the keyboard, in the same place'
     });
 });
 
+/* A place's picture reaches far over its window, by more than a browser looks ahead. */
+test('before-after: a picture a long way down its page comes before it\'s scrolled to, at any width', async () =>
+{
+    const lines = (n) => words(90).replace('Line 80 ', `${'Row'.repeat(n)} 80 `);
+    const result = await both({ a: photo(48) + words(60), b: photo(48) + words(60), c: lines(1) }, { a: photo(300) + words(60), b: photo(300) + words(60), c: lines(2) });
+    for (const width of [360, 448, 799])
+        await opened(result, { viewport: { width, height: 844 } }, async (page) =>
+        {
+            const far = page.locator('section.page').last();
+            assert.ok((await far.locator('.win').last().boundingBox()).y > 844 && (await far.locator('.mark').last().evaluate((e) => e.offsetTop)) > 0);
+            await page.waitForFunction(() => [...document.querySelectorAll('section.page:last-of-type .win img')].every((i) => i.naturalWidth), null, { timeout: 5000 })
+                .catch(() => assert.fail(`not asked for at ${width} px`));
+        });
+});
+
+test('before-after: a picture on its way says so, one that failed can be tried again, and only what isn\'t there is striped', async () =>
+{
+    const result = await both({ a: words(3) }, { a: words(60) }), root = path.dirname(result.index), context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    let come, times = 0;
+    const slow = new Promise((ok) => { come = ok; });
+    try
+    {
+        await context.route('**/*', async (r) =>
+        {
+            const file = new URL(r.request().url()).pathname.slice(1) || 'index.html';
+            if (/before/.test(file) && !times++)
+                return r.fulfill({ status: 503 });
+            if (/after/.test(file))
+                await slow;
+            return r.fulfill({ path: path.join(root, file) });
+        });
+        const page = await context.newPage(), win = page.locator('.side:not([hidden]) .win'), drawn = () => win.locator('img').evaluate((i) => i.naturalWidth > 0 && getComputedStyle(i).visibility === 'visible');
+        await page.goto('https://report.test/');
+        assert.equal(await win.innerText(), 'Loading');
+        assert.equal(await win.locator('.mark').first().isVisible(), false);
+
+        await page.getByRole('button', { name: 'Before: a' }).click();
+        await win.getByText('This picture didn\'t load.').waitFor();
+        await win.getByRole('button', { name: 'Try again' }).click();
+        await win.locator('.mark').first().waitFor();
+        assert.deepEqual([await win.innerText(), await drawn(), times], ['', true, 2], 'and it\'s still the same side');
+
+        await page.getByRole('button', { name: 'After: a' }).click();
+        assert.equal(await win.innerText(), 'Loading');
+        come();
+        await win.locator('.mark').first().waitFor();
+        assert.deepEqual([await win.innerText(), await drawn()], ['', true]);
+
+        /* The older page is shorter than the newer: striped is what's under it, and no more. */
+        await page.getByRole('radio', { name: 'Whole page' }).check();
+        const { before: [has, all], after } = await page.evaluate(() => Object.fromEntries(['before', 'after'].map((name) =>
+            [name, [`.${name} .pic`, `.${name} .win`].map((at) => document.querySelector(at).getBoundingClientRect().height)])));
+        assert.ok(has < all / 2, `${has} of ${all}`);
+        assert.ok(Math.abs(after[0] - after[1]) < 3, `${after}`);
+        assert.notEqual(await page.locator('.after .pic').evaluate((e) => getComputedStyle(e).backgroundColor), 'rgba(0, 0, 0, 0)');
+    }
+    finally
+    {
+        come();
+        await context.close();
+    }
+});
+
 test('before-after: without scripts, each view\'s pictures are a link away', async () =>
 {
     const result = await both({ a: words(3), b: words(3) }, { a: words(4), b: words(3) }, { widths: [390, 800] });
