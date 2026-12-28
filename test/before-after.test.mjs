@@ -110,6 +110,20 @@ test('compare: every pixel that differs is in a place, and the same picture has 
     await page.close();
 });
 
+test('before-after: empty rows that only one side has stretch no mark, and are one where nothing else is near', async () =>
+{
+    const foot = (size) => `<i style="display:block;width:${size}px;height:9px;background:teal"></i>`, gap = (n) => `<div style="height:${n}px"></div>`;
+    const { changed } = await both(
+        { block: words(30), beside: words(30) + foot(60) + gap(200) + words(9, 40), alone: words(9) + gap(200) + words(30, 9) + foot(60) },
+        { block: words(9) + foot(60) + gap(90) + foot(80) + words(21, 9), beside: words(30) + foot(61) + gap(20) + words(9, 40), alone: words(9) + gap(20) + words(30, 9) + foot(61) });
+    const places = (name) => changed.find((v) => v.page === name).places.map(({ before, after }) => [before.height, after.height]);
+
+    assert.ok(places('beside').length === 1 && places('beside')[0].every((h) => h > 0 && h <= 24), JSON.stringify(places('beside')));
+    assert.ok(changed.find((v) => v.page === 'beside').places[0].pixels < 20, 'as big as what differs in it');
+    assert.ok(places('block').length === 1 && places('block')[0][1] >= 108, `one part, with what's empty in it: ${JSON.stringify(places('block'))}`);
+    assert.ok(places('alone').length === 2 && places('alone')[0][0] >= 176 && places('alone')[1].every((h) => h > 0 && h <= 24), JSON.stringify(places('alone')));
+});
+
 test('before-after: two runs of one build have no changes, however slow its server', async () =>
 {
     let n = 0;

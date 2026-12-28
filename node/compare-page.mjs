@@ -53,7 +53,7 @@ export const compare = async ({ before, after, most, cut = false }) =>
             flat &&= data[i] === first;
         }
         if (flat)
-            plain.set(h, (plain.get(h) ?? 0) + 1);
+            plain.set(h >>> 0, (plain.get(h >>> 0) ?? 0) + 1);
         return h;
     }));
     /* The page's own background: most of its rows of one color are that. */
@@ -160,8 +160,19 @@ export const compare = async ({ before, after, most, cut = false }) =>
         /* Where in each line of cells there's more than one color: what's put
            in is as wide as what's drawn in it, not as the page. */
         const drawn = Array.from({ length: lines }, () => [across, -1]);
+        /* And which side what differs is from: 1, 2, or 3 for both, and 0 for
+           nothing but `empty' rows, of the page's background. */
+        const sides = new Uint8Array(lines), empty = new Uint8Array(lines);
         let pixels = 0, half = null;
         for (const [n, [y, z]] of rows.entries())
+        {
+            const side = y >= 0 && z >= 0 || (y < 0 ? hb[z] : ha[y]) !== ground ? (y >= 0) | (z >= 0) << 1 : 0;
+            if (!side && !skip(n))
+            {
+                empty[n / CELL | 0]++;
+                pixels += width;
+                continue;
+            }
             for (let x = skip(n) ? width : 0; x < width; x++)
             {
                 if (y >= 0 && z >= 0 && !a.data[y * width + x] !== !b.data[z * width + x])
@@ -174,11 +185,13 @@ export const compare = async ({ before, after, most, cut = false }) =>
                     const line = n / CELL | 0, c = x / CELL | 0;
                     pixels++;
                     cells[line * across + c]++;
+                    sides[line] |= side;
                     if (y >= 0 && z >= 0 || (y < 0 ? b.data[z * width + x] !== b.data[z * width] : a.data[y * width + x] !== a.data[y * width]))
                         drawn[line] = [Math.min(drawn[line][0], c), Math.max(drawn[line][1], c)];
                 }
             }
-        return { rows, cells, drawn, pixels, half };
+        }
+        return { rows, cells, drawn, sides, empty, pixels, half };
     };
     let found = count(rows, rounded), rounding = [...rows.keys()].filter((n) => rounded(n) && (rows[n][0] < 0 ? hb[rows[n][1]] : ha[rows[n][0]]) !== ground);
     /* With nothing else, a pixel more is the change. */
@@ -191,24 +204,37 @@ export const compare = async ({ before, after, most, cut = false }) =>
         if (straight.pixels <= found.pixels)
             [found, rounding] = [straight, []];
     }
-    const { cells, drawn, pixels, half } = found;
+    const { cells, drawn, sides, empty, pixels, half } = found;
+    /* Background between two parts of what's in only one is a part of it too.
+       Other such rows are told by the place they're next to, and are none of
+       its size. */
+    empty.forEach((n, line) => sides[line] || cells.fill(n * CELL, line * across, (line + 1) * across));
+    for (let n = 0, from = 0; n < sides.length; n++)
+        if (sides[n])
+        {
+            if (from && sides[n] !== 3 && sides[from - 1] === sides[n])
+                sides.fill(sides[n], from, n);
+            from = n + 1;
+        }
 
-    const places = [];
-    for (let c = 0; c < cells.length; c++)
+    const places = [], bare = (c) => !sides[c / across | 0], all = [...cells.keys()].filter((c) => cells[c]);
+    for (const c of [...all.filter((c) => !bare(c)), ...all.filter(bare)])
     {
         if (!cells[c])
             continue;
+        const own = bare(c);
         let left = across, right = 0, top = cells.length, bottom = 0, count = 0;
         const todo = [c];
-        const take = (n) => { count += cells[n]; cells[n] = 0; };
+        const take = (n) => { count += own || !bare(n) ? cells[n] : 0; cells[n] = 0; };
         take(c);
         while (todo.length)
         {
             const n = todo.pop(), x = n % across, y = n / across | 0;
-            [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
+            if (own || !bare(n))
+                [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
             for (let v = Math.max(0, y - REACH); v <= y + REACH && v * across < cells.length; v++)
                 for (let u = Math.max(0, x - REACH); u <= Math.min(across - 1, x + REACH); u++)
-                    if (cells[v * across + u])
+                    if (cells[v * across + u] && (!bare(n) || bare(v * across + u)))
                     {
                         take(v * across + u);
                         todo.push(v * across + u);
