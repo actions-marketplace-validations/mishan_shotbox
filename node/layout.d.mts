@@ -7,7 +7,7 @@
 import type { Frame, Page } from 'playwright';
 
 export type Kind = 'cut' | 'covered' | 'outside' | 'overlap' | 'small'
-                 | 'broken' | 'squeezed' | 'spilled' | 'contrast';
+                 | 'broken' | 'squeezed' | 'spilled' | 'contrast' | 'faint';
 
 export interface Ignore
 {
