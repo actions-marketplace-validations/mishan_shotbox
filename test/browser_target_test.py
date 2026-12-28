@@ -8,6 +8,7 @@ import http.server
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -119,6 +120,30 @@ def asked_for_both(tmp, name, conf):
     with shotbox.lent(name, config=config, capabilities={key: ours}, seconds=60) as page:
         got = page.run(see)
     check(got == ["theirs", 3], f"{name}: its config's capabilities and a script's {got}")
+
+
+def two_at_once(tmp, name):
+    """Blocks inside each other end by themselves, tell the script's own
+    error, and leave alone what the script started."""
+    config = tmp / f"{name}-two.toml"
+    config.write_text("".join(f'[{one}]\nkind = "browser"\ndriver = "{shutil.which(browser.HERE[name][0])}"\n' for one in ("a", "b")))
+    said, before, inside = "", dict(os.environ), None
+    try:
+        with shotbox.lent("a", config=config, seconds=60) as a:
+            with shotbox.lent("b", config=config, seconds=60) as b:
+                inside = subprocess.Popen(["sleep", "50"])
+                check(a.run("return 1") == b.run("return 1") == 1, f"{name}: two are lent at once")
+            check(inside.poll() is None and a.run("return 2") == 2, f"{name}: the first, and a program of the script's, outlive the second {inside.poll()}")
+            raise ZeroDivisionError("the script's own")
+    except Exception as e:
+        said = repr(e)
+    check(said == "ZeroDivisionError(\"the script's own\")", f"{name}: what went wrong in the block is what's raised {said}")
+    check(inside.poll() is None, f"{name}: the script's program goes on after both {inside.poll()}")
+    inside.kill()
+    inside.wait()
+    on = [t["name"] for t in json.loads(target("list", "--json", "--config", config)[1]) if t["why_not"]]
+    check(not on and os.environ == before, f"{name}: neither lease is left {on}")
+    target("down", "--all")
 
 
 def in_toml(value):
@@ -322,6 +347,7 @@ def main(tmp):
         from_outside(tmp, name, here)
         asked_for_both(tmp, name, conf)
         shut_twice(tmp, name)
+        two_at_once(tmp, name)
     ended_by_another(tmp, next(iter(here)))
     for name, why in lacks.items():
         print(f"skip  {name}: {why}")
