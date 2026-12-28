@@ -41,6 +41,9 @@ for one in " ".join(args[1:]).split(";") if args[0] == "shell" else []:
     w = one.split()
     if w[:2] == ["settings", "get"]:
         said.append(d["settings"].get(w[3], "null"))
+    elif w[:2] == ["settings", "put"] and d["guarded"]:
+        at.write_text(json.dumps(d))
+        sys.exit("SecurityException: writing to settings requires:android.permission.WRITE_SECURE_SETTINGS\\n\\tat a.b")
     elif w[:2] == ["settings", "put"]:
         d["settings"][w[3]] = w[4]
     elif w[:2] == ["settings", "delete"]:
@@ -109,7 +112,8 @@ class Bench:
             f'adb = "{tmp}/adb"\nchromedriver = "{tmp}/chromedriver"\n')
         device = {"serial": SERIAL, "state": "device", "locked": 0, "size": "1600x2560",
                        "night": "auto", "ports": {"tcp:8000": "tcp:9", "tcp:7": "tcp:7"},
-                       "settings": {"user_rotation": "3", "font_scale": "1.15"}, "question": False, "calls": []}
+                       "settings": {"user_rotation": "3", "font_scale": "1.15"}, "question": False,
+                       "guarded": False, "calls": []}
         (tmp / "device.json").write_text(json.dumps(device))
 
     def write(self, **changes):
@@ -143,7 +147,13 @@ def refused(b):
     check(r.returncode and "unlock it by hand" in r.stderr, "a locked one is refused")
     changes = [c for c in b.now()[1] if c != ["devices"] and "dumpsys" not in c[-1]]
     check(not changes, f"and nothing is changed on any: {changes}")
-    b.write(locked=0)
+    b.write(locked=0, guarded=True)
+    before = b.now()[0]
+    r = b.sb("up", "tablet")
+    check(r.returncode and "permission monitoring" in r.stderr and "\tat " not in r.stderr,
+          f"one that guards its settings is refused, saying what to turn off: {r.stderr}")
+    check(b.now()[0] == before, "and is left as it was")
+    b.write(guarded=False)
 
 
 def put_back(b):
