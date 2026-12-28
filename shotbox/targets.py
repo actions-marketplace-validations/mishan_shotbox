@@ -15,7 +15,7 @@ config, with:
               network) and capabilities
   act(l, info, action, args)   do one, given what start returned
   restore(lease)   if it has one: undo what the lease of that id changed,
-              once nothing of the lease runs
+              once its unit runs nothing. It's called for what's in `devices`
 """
 
 import argparse
@@ -506,7 +506,7 @@ def up(a):
     env = {"PYTHONPATH": ":".join([str(Path(__file__).resolve().parent.parent),
                                    *filter(None, sys.path)]), "PATH": os.environ["PATH"],
            "XDG_STATE_HOME": str(state.parent.parent)}
-    restore = [f"--property=ExecStopPost={sys.executable} -m shotbox.targets restore {lease}"
+    restore = [f"--property=ExecStopPost=-{sys.executable} -m shotbox.targets restore {lease}"
                ] if hasattr(kind, "restore") else []
     try:
         # "truncate:" would empty it again for ExecStopPost.

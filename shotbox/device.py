@@ -1,18 +1,21 @@
 """A plugged-in Android phone or tablet as a target of `shotbox target`.
 Nothing of it is sealed, so what a lease changes is saved first and put back."""
 
+import fcntl
 import http.server
 import json
 import os
+import re
+import shlex
 import subprocess
 import threading
 import urllib.error
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 from . import targets
-from .android import CHROME, Android
+from .android import CHROME, Android, until
 from .session import SessionError
 
 # Without androidKeepAppDataDir, chromedriver clears all of Chrome's data.
@@ -20,7 +23,34 @@ OPTIONS = {"androidPackage": CHROME, "androidKeepAppDataDir": True}
 # In the order they're put back: a rotation counts once auto-rotate is off.
 SETTINGS = (("system", "user_rotation"), ("system", "accelerometer_rotation"),
             ("system", "font_scale"), ("secure", "show_ime_with_hard_keyboard"),
-            ("global", "stay_on_while_plugged_in"), ("global", "debug_app"))   # chromedriver's
+            ("global", "stay_on_while_plugged_in"),
+            ("global", "debug_app"), ("global", "wait_for_debugger"))   # chromedriver's
+
+
+
+def listens(pid, port):
+    """Whether it's this process that has the port of 127.0.0.1, and no other."""
+    held = set()
+    with suppress(OSError):
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            with suppress(OSError):
+                held.add(os.readlink(fd))
+    rows = (x.split() for x in Path("/proc/net/tcp").read_text().splitlines()[1:])
+    return any(r[1] == f"0100007F:{port:04X}" and r[3] == "0A" and f"socket:[{r[9]}]" in held for r in rows)
+
+
+@contextmanager
+def alone(lease):
+    """One at a time of what a lease does to its device and what undoes it."""
+    try:
+        fd = os.open(targets.home("STATE", ".local/state") / "targets" / lease, os.O_DIRECTORY)
+    except FileNotFoundError:
+        raise SessionError(f"lease {lease} has ended") from None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 class Device(Android):
@@ -55,7 +85,7 @@ class Device(Android):
             if not path.exists():
                 return f"there's no {path}"
         try:
-            lines = self.adb(None, "devices").decode().splitlines()
+            lines = self.adb(None, "devices", timeout=5).decode().splitlines()
             state = dict(x.split("\t", 1) for x in lines if "\t" in x).get(self.serial)
             if state is None:
                 return "it's not plugged in: connect it by USB"
@@ -63,7 +93,7 @@ class Device(Android):
                 return "unauthorized: allow USB debugging on its screen"
             if state != "device":
                 return f"it's {state}: unplug it and plug it in again"
-            if "deviceLocked=1" in self.shell(None, "dumpsys trust"):
+            if "deviceLocked=1" in self.shell(None, "dumpsys trust", timeout=5):
                 return "it's locked with a PIN or pattern: unlock it by hand"
         except SessionError as e:
             return str(e)
@@ -76,6 +106,11 @@ class Device(Android):
         lines = self.adb(None, "reverse", "--list").decode().splitlines()
         return dict(x.split()[-2:] for x in lines if x.strip())
 
+    def forwards(self):
+        """The host's ports that go to its Chrome."""
+        rows = (x.split() for x in self.adb(None, "forward", "--list").decode().splitlines())
+        return [r[1] for r in rows if len(r) == 3 and r[0] == self.serial and "devtools" in r[2]]
+
     def save(self, lease):
         """Claim the device and note how it is, before anything changes it."""
         with closing(targets.database()) as db:
@@ -84,16 +119,32 @@ class Device(Android):
         if row:
             if targets.on(row["lease"]):
                 raise SessionError(f"lease {row['lease']} has it")
-            self.restore(row["lease"])   # one that couldn't be, at its end
+            # One that couldn't be put back at its end is ours to, and nobody else's.
+            with closing(targets.database()) as db:
+                if not db.execute("UPDATE devices SET lease = ? WHERE serial = ? AND lease = ?",
+                                  (lease.id, self.serial, row["lease"])).rowcount:
+                    raise SessionError("another lease has just taken it")
+            self.restore(lease.id)
         before = self.reversed()
         was = {"settings": [self.shell(None, f"settings get {a} {b}") for a, b in SETTINGS],
+               "forwards": self.forwards(),
                "night": self.shell(None, "cmd uimode night").split()[-1],
                "ports": {f"tcp:{p}": before.get(f"tcp:{p}") for p in lease.asked["ports"]}}
         with closing(targets.database()) as db:
             db.execute("INSERT INTO devices VALUES (?, ?, ?, ?)",
                        (self.serial, lease.id, json.dumps(self.conf), json.dumps(was)))
 
+    def act(self, lease, info, action, args):
+        with alone(lease.id):
+            if not targets.on(lease.id):
+                raise SessionError(f"lease {lease.id} has ended")
+            return super().act(lease, info, action, args)
+
     def restore(self, lease):
+        with alone(lease):
+            self.put_back(lease)
+
+    def put_back(self, lease):
         with closing(targets.database()) as db:
             row = db.execute("SELECT * FROM devices WHERE lease = ?", (lease,)).fetchone()
         if not row:
@@ -105,10 +156,12 @@ class Device(Android):
                 self.adb(None, "reverse", port, to)
             elif port in now:
                 self.adb(None, "reverse", "--remove", port)
+        for port in set(self.forwards()) - set(was["forwards"]):
+            self.adb(None, "forward", "--remove", port)
         for (space, key), value in zip(SETTINGS, was["settings"]):
             if self.shell(None, f"settings get {space} {key}") != value:
                 self.shell(None, f"settings delete {space} {key}" if value == "null"
-                           else f"settings put {space} {key} {value}")
+                           else f"settings put {space} {key} {shlex.quote(value)}")
         if self.shell(None, "cmd uimode night").split()[-1] != was["night"]:
             self.shell(None, f"cmd uimode night {was['night']}")
         with closing(targets.database()) as db:
@@ -121,12 +174,12 @@ class Device(Android):
                          "settings put secure show_ime_with_hard_keyboard 1")
         for port in lease.asked["ports"]:
             self.adb(None, "reverse", f"tcp:{port}", f"tcp:{port}")
-        with targets.unasked() as free:
-            port = free.getsockname()[1]
-        # Not in the lease's network: its adb forwards are the host's. What it
-        # says would have the serial, in the lease's log.
-        subprocess.Popen([self.driver, f"--port={port}"], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in targets.UNASKED:
+            port = self.drive()
+            if port:
+                break       # or another took it first
+        else:
+            raise SessionError(f"chromedriver ends as it starts, with status {self.proc.returncode}")
         url = f"http://127.0.0.1:{port}"
         self.capabilities = {"browserName": "chrome", "goog:chromeOptions": dict(
             OPTIONS, androidDeviceSerial=self.serial)}
@@ -138,6 +191,17 @@ class Device(Android):
             raise SessionError(self.clean(str(e))) from None
         return {"webdriver": self.front(url), "capabilities": Device.capabilities}
 
+    def drive(self):
+        """Start chromedriver, and say on which port, or None if it ended."""
+        with targets.unasked() as free:
+            port = free.getsockname()[1]
+        # Not in the lease's network: its adb forwards are the host's. What it
+        # says would have the serial, in the lease's log.
+        self.proc = subprocess.Popen([self.driver, f"--port={port}"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        until(lambda: self.proc.poll() is not None or listens(self.proc.pid, port), "chromedriver", 20)
+        return port if self.proc.poll() is None else None
+
     def front(self, driver):
         """chromedriver's URL for clients, who aren't told the serial: it's put
         into what they send, and taken out of what they're answered."""
@@ -145,8 +209,14 @@ class Device(Android):
 
         class Front(http.server.BaseHTTPRequestHandler):
             def pass_on(self):
+                here = self.server.socket.getsockname()[1]
+                if (any(re.match(r"origin$|sec-fetch-", k, re.I) for k in self.headers)
+                        or self.headers.get("Host") not in (f"127.0.0.1:{here}", f"localhost:{here}")):
+                    return self.send_error(403)     # a web page's doing
+                if device.proc.poll() is not None:
+                    return self.send_error(502)     # its port may be another's by now
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                if self.command == "POST" and self.path == "/session":
+                if self.command == "POST" and self.path.split("?")[0].rstrip("/") == "/session":
                     body = device.choose(body)
                 req = urllib.request.Request(driver + self.path, method=self.command,
                                              data=body or None,
@@ -178,10 +248,11 @@ class Device(Android):
         """A new session's request, made to be for this device and to keep
         Chrome's data, whatever it asked."""
         asked = json.loads(body)
+        asked.pop("desiredCapabilities", None)
         caps = asked.setdefault("capabilities", {})
-        always = caps.setdefault("alwaysMatch", {})
-        found = [c for c in (always, *caps.get("firstMatch", [])) if "goog:chromeOptions" in c]
-        for c in found or [always]:
-            c["goog:chromeOptions"] = dict(c.get("goog:chromeOptions", {}), **OPTIONS,
-                                           androidDeviceSerial=self.serial)
+        always, first = caps.setdefault("alwaysMatch", {}), caps.get("firstMatch") or []
+        key = "goog:chromeOptions"
+        for c in first if any(key in c for c in first) else [always]:
+            c[key] = dict(c.get(key, {}), **OPTIONS, androidDeviceSerial=self.serial)
+            c[key].pop("w3c", None)
         return json.dumps(asked).encode()

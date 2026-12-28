@@ -3,12 +3,15 @@
 chromedriver: which can be leased, and that each is put back as it was.
 test/device_test.py."""
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -20,9 +23,14 @@ from shotbox.device import Device  # noqa: E402
 SB = str(HERE.parent.parent / "bin/shotbox")
 SERIAL = "R5CT-SECRET"
 ADB = """#!/usr/bin/env python3
-import json, os, sys
+import json, os, shlex, sys, time
 from pathlib import Path
 at = Path(__file__).with_name("device.json")
+if at.with_name("slow").exists() and sys.argv[1:] == ["shell", "wm size"]:
+    at.with_name("slow").unlink()
+    time.sleep(2)
+if at.with_name("hung").exists():
+    time.sleep(30)
 d = json.loads(at.read_text())
 args, said = sys.argv[1:], []
 if args == ["devices"]:
@@ -36,10 +44,15 @@ elif args[0] == "reverse":
         del d["ports"][args[2]]
     else:
         d["ports"][args[1]] = args[2]
+elif args[0] == "forward":
+    if args[1] == "--list":
+        said = [f"{s} {a} {b}" for s, a, b in d["forwards"]]
+    else:
+        d["forwards"] = [f for f in d["forwards"] if f[1] != args[2]]
 elif args[0] == "exec-out":
     said = ["png"]
 for one in " ".join(args[1:]).split(";") if args[0] == "shell" else []:
-    w = one.split()
+    w = shlex.split(one)
     if w[:2] == ["settings", "get"]:
         said.append(d["settings"].get(w[3], "null"))
     elif w[:2] == ["settings", "put"] and d["guarded"]:
@@ -67,21 +80,29 @@ at.write_text(json.dumps(d))
 print("\\n".join(said))
 """
 DRIVER = """#!/usr/bin/env python3
-import http.server, json, subprocess, sys
+import http.server, json, os, subprocess, sys, time
 from pathlib import Path
 at = Path(__file__).with_name("asked.json")
-Path(__file__).with_name("port").write_text(sys.argv[1].partition("=")[2])
+port = int(sys.argv[1].partition("=")[2])
+if at.with_name("taken").exists():      # by another, before it could be ours
+    at.with_name("taken").unlink()
+    at.with_name("decoy").write_text(str(port))
+    subprocess.Popen([sys.executable, "-m", "http.server", "--bind", "127.0.0.1", str(port)])
+    time.sleep(1)
+    sys.exit(1)
+at.with_name("port").write_text(str(port))
+at.with_name("pid").write_text(str(os.getpid()))
 class Driver(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         value = {"ready": True, "sessionId": "1"}
-        if self.path == "/session":
+        if self.path.split("?")[0].rstrip("/") == "/session":
             at.write_bytes(body)
             serial = json.loads(body)["capabilities"]["alwaysMatch"]["goog:chromeOptions"][
                 "androidDeviceSerial"]
             value["device"] = serial
             subprocess.run([Path(__file__).with_name("adb"), "shell",
-                            "settings put global debug_app com.android.chrome"],
+                            "settings put global debug_app com.android.chrome; settings put global wait_for_debugger 0"],
                            env={"ANDROID_SERIAL": serial, "PATH": "/usr/bin:/bin"})
         said = json.dumps({"value": "pressed" if self.path.endswith("/title") else value}).encode()
         self.send_response(500 if at.with_name("broken").exists() else 200)
@@ -89,7 +110,7 @@ class Driver(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(said)
     do_GET = do_DELETE = do_POST
-http.server.HTTPServer(("127.0.0.1", int(sys.argv[1].split("=")[1])), Driver).serve_forever()
+http.server.HTTPServer(("127.0.0.1", port), Driver).serve_forever()
 """
 ARGS = {"text-size": "1.5", "rotate": "landscape", "theme": "dark", "permission": "allow"}
 SAYS = {None: "not plugged in", "unauthorized": "allow USB debugging", "offline": "offline"}
@@ -114,7 +135,8 @@ class Bench:
             f'adb = "{tmp}/adb"\nchromedriver = "{tmp}/chromedriver"\n')
         device = {"serial": SERIAL, "state": "device", "locked": 0, "size": "1600x2560",
                        "night": "auto", "ports": {"tcp:8000": "tcp:9", "tcp:7": "tcp:7"},
-                       "settings": {"user_rotation": "3", "font_scale": "1.15"}, "question": False,
+                       "forwards": [[SERIAL, "tcp:5", "tcp:5"]],
+                       "settings": {"user_rotation": "3", "font_scale": "1.15", "debug_app": ""}, "question": False,
                        "guarded": False, "calls": []}
         (tmp / "device.json").write_text(json.dumps(device))
 
@@ -126,10 +148,13 @@ class Bench:
         d = json.loads((self.tmp / "device.json").read_text())
         return {k: v for k, v in d.items() if k not in ("calls", "question")}, d["calls"]
 
+    def env(self):
+        return dict(os.environ, XDG_CONFIG_HOME=str(self.tmp / "conf"),
+                    XDG_STATE_HOME=str(self.tmp / "state"))
+
     def sb(self, *args):
         r = subprocess.run([SB, "target", *args], capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, XDG_CONFIG_HOME=str(self.tmp / "conf"),
-                                    XDG_STATE_HOME=str(self.tmp / "state")))
+                           env=self.env())
         self.said += r.stdout + r.stderr
         return r
 
@@ -156,6 +181,11 @@ def refused(b):
           f"one that guards its settings is refused, saying what to turn off: {r.stderr}")
     check(b.now()[0] == before, "and is left as it was")
     b.write(guarded=False)
+    (b.tmp / "hung").touch()
+    began = time.monotonic()
+    r = b.sb("list")
+    (b.tmp / "hung").unlink()
+    check("no answer" in r.stdout and time.monotonic() - began < 15, f"one that hangs is given up on soon: {r.stdout}")
 
 
 def put_back(b):
@@ -185,6 +215,22 @@ def put_back(b):
     check(b.now()[0] == before, "so does a lease that's killed")
     b.sb("down", lease)
 
+    lease = b.up()["lease"]
+    (b.tmp / "slow").touch()
+    late = subprocess.Popen([SB, "target", "act", lease, "rotate", "portrait"], env=b.env(),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = time.monotonic() + 10
+    while (b.tmp / "slow").exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    b.sb("down", lease)
+    late.wait(20)
+    check(not (b.tmp / "slow").exists() and b.now()[0] == before, "and an action that a lease's end overtook")
+
+    lease = b.up()["lease"]
+    b.write(forwards=[*before["forwards"], [SERIAL, "tcp:6", "localabstract:chrome_devtools_remote"]])
+    b.sb("down", lease)
+    check(b.now()[0] == before, "and what the driver forwarded to Chrome")
+
     (b.tmp / "broken").touch()
     r = b.sb("up", "tablet")
     (b.tmp / "broken").unlink()
@@ -194,10 +240,21 @@ def put_back(b):
     during = b.now()[0]
     b.write(state=None)
     check("isn't put back" in b.sb("down", lease).stderr, "down says that an unplugged one isn't")
+    left = [x for x in (b.tmp / "state/shotbox/targets").iterdir() if x.is_dir()]
+    check(not left, f"though its scratch is gone: {left}")
     b.write(state="device")
     check(b.now()[0] == during != before, "which is then as it was left")
     b.sb("down", b.up()["lease"])
     check(b.now()[0] == before, "and is put back by the next lease")
+
+
+def asked(url, body=None, **headers):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(
+                url, body, {k.replace("_", "-"): v for k, v in headers.items()})) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
 
 
 def one_lease(b):
@@ -215,6 +272,37 @@ def one_lease(b):
     check(sent == {"androidPackage": "com.android.chrome", "androidKeepAppDataDir": True,
                    "androidDeviceSerial": SERIAL, "args": ["--x"]},
           f"a session is on this device and keeps Chrome's data: {sent}")
+    for body in ({"desiredCapabilities": {"browserName": "chrome"}, "capabilities": {}},
+                 {"capabilities": {"alwaysMatch": {}, "firstMatch": [
+                     {"goog:chromeOptions": {"w3c": False}}, {"browserName": "chrome"}]}}):
+        (b.tmp / "asked.json").unlink()
+        with contextlib.suppress(OSError):   # the stand-in can't read them all
+            asked(got["webdriver"] + "/session/?x", json.dumps(body).encode())
+        sent = json.loads((b.tmp / "asked.json").read_text())
+        caps = sent["capabilities"]
+        each = [c.get("goog:chromeOptions", {}) for c in caps.get("firstMatch") or [caps["alwaysMatch"]]]
+        check("desiredCapabilities" not in sent and all(
+            c.get("androidDeviceSerial") == SERIAL and "w3c" not in c for c in each),
+            f"however it's asked, it's on this device: {sent}".replace(SERIAL, "it"))
+    for name, value in (("Origin", "http://localhost"), ("Sec-Fetch-Site", "same-site"), ("Host", "a.example")):
+        check(asked(got["webdriver"] + "/status", **{name: value}) == 403, f"a request with {name} {value} is refused")
+    check(asked(got["webdriver"] + "/status") == 200, "a program's isn't")
+
+    port = int((b.tmp / "port").read_text())
+    os.kill(int((b.tmp / "pid").read_text()), signal.SIGKILL)
+    other = subprocess.Popen([sys.executable, "-m", "http.server", "--bind", "127.0.0.1", str(port)],
+                             cwd=b.tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    check(other.poll() is None and asked(got["webdriver"] + "/device.json") == 502,
+          "one whose driver is gone asks nobody else's")
+    other.kill()
+    other.wait()
+    b.sb("down", got["lease"])
+
+    (b.tmp / "taken").touch()
+    got = b.up()
+    check((b.tmp / "decoy").read_text() != (b.tmp / "port").read_text(),
+          "a driver whose port was taken first is started on another")
     b.sb("down", got["lease"])
 
 
