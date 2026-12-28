@@ -689,10 +689,11 @@ def plain(text):
 
 def brief(text, secrets):
     """Shortened only once secrets are out of it: part of one is still telling."""
+    text = plain(text)      # nor can what hides in one keep it from being found
     def short(s, most):
         return s if len(s) <= most else s[:most - 3] + "..."
-    said = secrets.clean(plain(text)).split("\n")[0]     # a driver's stack follows
-    return short(re.sub("[\x01\x02]", "", re.sub("\x01(.*?)\x02", lambda m: short(m[1], LONG[0]), said)), LONG[1])
+    said = secrets.clean(text).split("\n")[0]     # a driver's stack follows
+    return short(re.sub("\x01(.*?)\x02", lambda m: short(m[1], LONG[0]), said), LONG[1])
 
 
 def picture(browser, secrets, path):

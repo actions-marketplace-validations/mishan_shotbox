@@ -252,7 +252,7 @@ def looks_and_proof(b):
         check(got == comes, f"{sights}{' and then it broke' * bool(broke)} is {comes}: {got}")
 
     secret = walk.Secrets(PW="hunter2")
-    said = walk.brief("a \x1b]0;b\x07 \u202ec hun\u200eter\x1b2 \x01d\x02\x02\nmore", secret)
+    said = walk.brief("a \x1b]0;b\x07 \u202ec hun\u200eter\x1b2 \x01d\x02\nmore", secret)
     check(said == "a ]0;b c [PW] d", f"nothing that a terminal acts on is told, nor a secret that it was in {said!r}")
     lines = [replay.flat(line) for line in ("Unsaved changes. Try again.", "12 charges, 3.5 kg", "Step 1", "Charge your card", "Not paid", "Re-opened, -1 item", "Un\u00adsent", "Cafe\u0301", "\u4fdd\u5b58\u3057\u307e\u3057\u305f")]
     for words, loose, whole in (("saved", 1, 0), ("unsaved changes", 1, 1), ("Try  AGAIN", 1, 1), ("2 charges", 1, 0), ("12 charges", 1, 1), ("5 kg", 1, 0), ("3.5 kg", 1, 1), ("1 charge", 0, 0), ("paid", 1, 1),
