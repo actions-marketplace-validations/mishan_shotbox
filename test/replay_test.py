@@ -630,7 +630,7 @@ def how_many(b):
     for by, hold in (([W] * 3, 3), (slow, 5)):
         with mock.patch.object(replay, "proof_of", lambda *_, by=by: (1, by)), mock.patch.dict(os.environ, b.env):
             check(replay.plan(mock.Mock(prove=False), mock.Mock(), replay.cases(file, [])[-2][0], "one").hold == hold, f"what's expected has to stay for {hold} s")
-    check(len(b.tries(file)) == 15 and 'in 3 of 3 tries "basket {run}" isn\'t on the page' in b.said, f"the same reason is known in each try {b.said}")
+    check(len(b.tries(file)) == 15 and 'in 3 of 3 tries: "basket {run}" isn\'t on the page' in b.said, f"the same reason is known in each try {b.said}")
 
 
 def made_of(b):

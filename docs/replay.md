@@ -258,5 +258,4 @@ it's for your user alone. If it's stopped, by ctrl-C, SIGTERM or SIGHUP, the
 findings that were done keep their tries. A database that another version of
 shotbox made is refused: move it away, and prove the findings again. A target is
 lent for 2 h, and tries that go on for longer break. Secrets are typed and kept
-out as [a
-walk's](walk.md#secrets) are.
+out as [a walk's](walk.md#secrets) are.

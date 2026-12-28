@@ -208,7 +208,7 @@ def answer(proven_by, tries, seen_here):
         return None
     if any(kinds):
         first = next(n for n, kind in enumerate(kinds) if kind)
-        return UNSURE, f"in {kinds.count(kinds[first])} of {len(tries)} tries {why[first]}"
+        return UNSURE, f"in {kinds.count(kinds[first])} of {len(tries)} tries: {why[first]}"
     if seen_here:
         return UNSURE, "all went right, but the fault was seen on this very build before. If that was for looks that have been mended since, give this version another --build"
     return FIXED, f"it showed in {SHOWN} of {len(proven_by)} tries before, and in none of {len(tries)} now"
