@@ -795,9 +795,12 @@ def leased(name, site, column, ours):
 @contextlib.contextmanager
 def guarded(column):
     guard = leftover.Guard()
+    # From here on, so that the guard isn't one of those it ends.
+    os.environ[leftover.NAME] = guard.word
     try:
         yield guard
     finally:
+        del os.environ[leftover.NAME]
         if not guard.close():
             column.setdefault("left", []).append(f"some of what the walk started goes on: it has {leftover.NAME} in its environment, or --shotbox-walk= in its command line")
 
