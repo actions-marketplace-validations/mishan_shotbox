@@ -1,7 +1,8 @@
-"""A finding's steps taken again, on the version it was found on, to show that
-they find it: docs/replay.md."""
+"""A finding's steps taken again: on the version it was found on, to show that
+they find it, and on a new one, to say whether it's fixed. docs/replay.md."""
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import sqlite3
 import sys
 import tempfile
 import time
+from math import comb
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -22,11 +24,14 @@ from .walk import (LOOKS, NOT_YET, WITHIN, Broken, Leased, Secrets, Touched, bec
                    is_there, leased, named, picture, until)
 from .webdriver import LOOPBACK, Refused, Silent
 
+FIXED, STILL, UNSURE = "fixed", "still there", "couldn't tell"
+WORST = STILL, UNSURE, FIXED
 RIGHT, WRONG, NEITHER, BOTH, BROKE, CHANGED = "right", "wrong", "neither", "both", "broke", "changed"
 MEANWHILE = "its steps, what they use or the target changed meanwhile"
 SHOWN, MOST = 3, 12     # how often the fault has to show for a proof, and in how many tries
 HOLD_S = 1
 STARTS = 3
+ALIKE = 3       # tries in a row that couldn't tell, for one reason, after which more wouldn't either
 WAIT_S = 10     # for another program that has the database
 LOOKED = {"sideways": "sideways scrolling", "cut": "words cut off", "covered": "covered controls"}
 OURS = 0x73627270   # "sbrp"
@@ -100,6 +105,41 @@ def proof(tries):
     return None
 
 
+def needed(tries):
+    """How many have to go right once the fault showed in SHOWN of so many: the
+    fewest for which, had nothing changed, all it showed in would be among the
+    first by chance 1 time in 20 or less."""
+    more = 1
+    while comb(tries, SHOWN) * 20 > comb(tries + more, SHOWN):
+        more += 1
+    return more
+
+
+def answer(proven_by, tries, seen_here):
+    """What these tries say of the finding, and why; or None while it takes more
+    of them. `seen_here`: another sitting saw the fault on this very build."""
+    good = proof(proven_by)
+    if not good or not good[0]:
+        return UNSURE, "its steps aren't proven there" + (f": {good[1]}" if good else "")
+    if changed := [t.why for t in tries if t.saw == CHANGED]:
+        return UNSURE, changed[0]
+    shown = sum(t.saw == WRONG for t in tries)
+    if shown:
+        return STILL, f"the fault showed in {'the only try' if len(tries) == 1 else f'{shown} of {len(tries)} tries'}"
+    early = "what was expected was there before the last step, and wasn't when the steps were proven"
+    if all(t.early for t in proven_by if t.saw == WRONG):
+        early = ""
+    doubts = [t.why if t.saw != RIGHT else early if t.early else "" for t in tries]
+    alike = len(tries) >= ALIKE and doubts[-1] and len({*doubts[-ALIKE:]}) == 1
+    if len(tries) < needed(len(proven_by)) and not alike:
+        return None
+    if doubt := next(filter(None, doubts), ""):
+        return UNSURE, f"{doubt}, in {doubts.count(doubt)} of {len(tries)} tries"
+    if seen_here:
+        return UNSURE, "all went right, but the fault was seen on this very build before"
+    return FIXED, f"it showed in {SHOWN} of {len(proven_by)} tries before, and in none of {len(tries)} now"
+
+
 # The page
 
 NO_CSS = "try { document.createDocumentFragment().querySelector(arguments[0]); return false; } catch { return true; }"
@@ -168,9 +208,9 @@ def faults(browser, checks, moved):
     return fault, unsure, seen
 
 
-def steps_of(browser, case, site, secrets, folder, hold):
+def steps_of(browser, case, site, secrets, folder, hold, word):
     """Take the steps and say what came of them, as a Try without its browser."""
-    word, last = tokens.token_hex(4), len(case.steps)
+    last = len(case.steps)
     steps, right, wrong = (named(what, word) for what in (case.steps, case.right, case.wrong))
     asked = {look.get(key) for look in right + wrong for key in ("has", "no")}
     early, moved = False, []
@@ -218,8 +258,9 @@ def take(got, case, site, secrets, folder, hold, left):
         except (Refused, Silent) as e:
             raise NoStart(brief(because(e), secrets)) from None
         try:
-            tried = steps_of(browser, case, site, secrets, folder, hold)
-            png, why = None, tried.why
+            word = tokens.token_hex(4)
+            tried = steps_of(browser, case, site, secrets, folder, hold, word)
+            png, why = None, tried.why.replace(word, "{run}")       # the same reason is the same in each try
             with tempfile.TemporaryDirectory() as scratch:
                 file = Path(scratch) / "page.png"
                 try:
@@ -322,6 +363,11 @@ class Kept:
     def made_of(self, sitting):
         return self.ask("SELECT hash FROM sitting WHERE id = ?", sitting)[0][0]
 
+    def seen(self, case, target, build):
+        """Whether any sitting so far saw the fault there on this build, by whatever steps."""
+        return bool(self.ask("SELECT 1 FROM try JOIN sitting ON sitting.id = sitting JOIN run ON run.id = run WHERE saw = 'wrong' "
+                             "AND finding = ? AND target = ? AND build = ? LIMIT 1", case.id, target, build))
+
 
 def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -373,10 +419,12 @@ def as_it_is(path, case, target):
 
 
 def sit(a, kept, run, case, target, enough, hold, secrets, left):
-    """The sitting in which this run tried it there until its tries were `enough`. One that was cut short isn't gone on with."""
+    """The sitting in which this run tried it there until its tries were `enough`, or None. One that was cut short isn't gone on with."""
     made_of = fingerprint(case, target)
     if done := kept.whole(case.id, target, made_of, id=run):
         return done
+    if enough([]):      # there's nothing that a try could say
+        return None
     with leased(target, a.site, left) as got:
         sitting, tries = kept.new("sitting", run=run, finding=case.id, target=target, hash=made_of, began=now()), []
         while not enough(tries):
@@ -397,12 +445,23 @@ def sit(a, kept, run, case, target, enough, hold, secrets, left):
 
 def go(a, kept, found, secrets, left, sat):
     """Fill `sat` with each finding's sitting on each target."""
-    run = kept.run("prove", a.site, a.build)
+    run = kept.run("prove" if a.prove else "replay", a.site, a.build)
     for target in a.on:
         for case in (c for c in found if target in c.on):
-            # All of `within`, as how long the fault takes to show is what this finds out.
-            sat[case.id, target] = sit(a, kept, run, case, target, proof, lambda within: within, secrets, left[target])
+            if a.prove:     # all of `within`, as how long the fault takes to show is what this finds out
+                enough, hold = proof, lambda within: within
+            else:
+                by = proof_of(kept, case, target, fingerprint(case, target))
+                s = max([HOLD_S, *(2 * t.took_ms / 1000 for t in by if t.saw == WRONG)])
+                enough, hold = functools.partial(answer, by, seen_here=kept.seen(case, target, a.build)), lambda _, s=s: s
+            sat[case.id, target] = sit(a, kept, run, case, target, enough, hold, secrets, left[target])
     kept.end("run", run)
+
+
+def proof_of(kept, case, target, made_of):
+    """The last whole sitting that tried to prove it there, on whatever build."""
+    sitting = kept.whole(case.id, target, made_of, kind="prove")
+    return kept.tries(sitting) if sitting else []
 
 
 def tries_of(a, kept, kind, case, target, sat):
@@ -434,12 +493,32 @@ def proven(a, kept, found, without, sat):
     return 1 if 1 in stands else 2 if 2 in stands else 0
 
 
+def answers(a, kept, found, without, sat):
+    """Say what became of each finding, the worst first, and the exit status."""
+    lines, whole = [], []
+    for case in found:
+        said = []
+        for target in case.on:
+            by, tries = proof_of(kept, case, target, as_it_is(a.file, case, target)), tries_of(a, kept, "replay", case, target, sat)
+            got = answer(by, tries, kept.seen(case, target, a.build)) or (UNSURE, "not tried there, or not to the end")
+            said.append((*got, target))
+        whole.append(min((what for what, _, _ in said), key=WORST.index))
+        lines += [(what, f"{case.id}, on {target}, build {a.build}: {why}") for what, why, target in said]
+    for f in without:
+        whole.append(UNSURE)
+        lines.append((UNSURE, f"{f['title']}: it has no steps"))
+    for what, line in sorted(lines, key=lambda one: WORST.index(one[0])):
+        told(f"{what}: {line}")
+    told(f"{len(whole)} finding{'s' * (len(whole) != 1)}: " + ", ".join(f"{whole.count(what)} {what}" for what in WORST if what in whole))
+    return 1 if STILL in whole else 2 if UNSURE in whole else 0
+
+
 def run(a, secrets):
     there = urlsplit(a.site)
     if there.scheme not in ("http", "https") or not there.hostname or "@" in there.netloc or there.query or there.fragment:
         raise SessionError("--site is an address, http:// or https://, with no user in it, and no ? or #")
     if there.hostname not in LOOPBACK and not a.not_local:
-        raise SessionError(f"{there.hostname} isn't this machine. Each finding's steps are taken up to {MOST} times, and what they buy, send or delete "
+        raise SessionError(f"{there.hostname} isn't this machine. Each finding's steps are taken up to {MOST if a.prove else needed(MOST)} times, and what they buy, send or delete "
                            "there is really bought, sent or deleted each time. With --not-local that's fine")
     if not a.build.strip():
         raise SessionError("--build says what the site was built from, in words that differ for each version")
@@ -463,7 +542,7 @@ def run(a, secrets):
         go(a, kept, found, secrets, left, sat)
     except (SessionError, KeyboardInterrupt) as e:
         wrong = "stopped" if isinstance(e, KeyboardInterrupt) else str(e)
-    status = proven(a, kept, found, without, sat)
+    status = (proven if a.prove else answers)(a, kept, found, without, sat)
     for said in [wrong, *(line for one in left.values() for line in one.get("left", []))]:
         if said:
             sys.stderr.write(f"shotbox: {secrets.clean(said)}\n")
@@ -472,11 +551,13 @@ def run(a, secrets):
 
 
 def main(argv):
-    p = Parser(prog="shotbox replay", description="Take each finding's steps again, on the version it was found on, "
-               "to show that they find it: docs/replay.md.",
-               epilog="Exits 0 if every finding is proven, 1 if one didn't show its fault, 2 if that couldn't be told.")
+    p = Parser(prog="shotbox replay", description="Take each finding's steps again on a new version, and say whether "
+               "it's fixed, still there or couldn't be told: docs/replay.md.",
+               epilog="Exits 0 if every finding is fixed, 1 if one is still there, 2 if none is and one couldn't be told. "
+               "With --prove: 0 if every finding is proven, 1 if one didn't show its fault, 2 if that couldn't be told.")
     p.add_argument("file", type=Path, metavar="FILE.toml", help="findings, as `shotbox findings` takes them, with their replays")
-    p.add_argument("--prove", action="store_true", required=True, help="this is the version they were found on")
+    p.add_argument("--prove", action="store_true",
+                   help="this is the version they were found on: see that the steps show the fault, without which nothing is said to be fixed")
     p.add_argument("--site", required=True, metavar="URL", help="where this version is")
     p.add_argument("--build", required=True, metavar="TEXT", help="what it was built from")
     p.add_argument("--on", action="append", required=True, metavar="TARGET", help="a target of the config's that findings are on (repeatable)")

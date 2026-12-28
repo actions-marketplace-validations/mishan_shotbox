@@ -1,11 +1,14 @@
 # Replays
 
-A finding can carry the steps that show it, for a browser to take, and what
-to look for once they're taken. `shotbox replay --prove` takes them on the
-version it was found on, to see that they do show it.
+Is it fixed? A finding can carry the steps that show it, for a browser to take,
+and what to look for once they're taken. `shotbox replay` takes every finding's
+on a new version and says of each: fixed, still there, or couldn't tell.
 
 ```sh
+# On the version they were found on: do the steps show it?
 shotbox replay shop.toml --prove --site http://localhost:8001 --build 1a2b3c4 --on desk
+# On the new one: is it gone?
+shotbox replay shop.toml --site http://localhost:8002 --build 5d6e7f8 --on desk
 ```
 
 `shop.toml` is the file [`shotbox findings`](findings.md) takes. A finding in
@@ -39,8 +42,8 @@ again = 150
 
 `steps`, `seen` and `expected` are for people, as ever. The replay's steps are
 those of [a walk](walk.md), but for `full`, `only`, `apart` and `away`. `on`
-has to name [targets](targets.md) of your config. What holds for every
-replay in the file is a table of its own:
+has to name [targets](targets.md) of your config. What holds for every replay
+in the file is a table of its own:
 
 ```toml
 [replay]
@@ -71,42 +74,89 @@ Either can be a list of looks, of which one is enough: there may be more than
 one good way to put a thing right.
 
 What `has` found is printed with the proof. Read it: a missing icon's 404 is a
-fault in the console too, and what's gone from the page has `moved`. What
-words are on the page is as [a walk's `see`](walk.md) has it.
+fault in the console too, and what's gone from the page has `moved`. What words
+are on the page is as [a walk's `see`](walk.md) has it.
 
 The page has the last step's `within` (10 s) to come to one of them. What it
-shows then counts, not what it showed on the way.
+shows then counts, not what it showed on the way: "Saved", with an error after
+it, isn't right. On a new version, `right` has to hold for twice as long as the
+fault took to show in the proof, and for 1 s at least.
 
 ## The proof
 
-Each try is in a new browser, with a new `{run}`. The steps are proven once
-the fault has shown in 3 tries, of 12 at most, as some faults show only now
-and then. Every other try has to be right. One in which a step broke, or the
-page was neither right nor wrong or both, ends it: mend the steps. The line
-printed says which step, and why.
+Each try is in a new browser, with a new `{run}`. The steps are proven once the
+fault has shown in 3 tries, of 12 at most, as some faults show only now and
+then. Every other try has to be right. One in which a step broke, or the page
+was neither right nor wrong or both, ends it: mend the steps. The line printed
+says which step, and why.
 
-A finding's tries on one target are made in one sitting, on one build, and
-only a whole sitting proves anything. It's of these very steps, looks, `ready`
-and checks, of the target as your config has it, and of the files that the
-commands name, wherever a link leads. Change any and it's to be proven again;
-change one meanwhile and that's not proven. What a command uses without naming
-it as a word of its own, such as a script inside `sh -c "..."` or what
-`basket.sh` calls, isn't looked at.
+Without a proof nothing is said to be fixed. A finding's tries on one target
+are made in one sitting, on one build, and only a whole sitting proves
+anything. It's of these very steps, looks, `ready` and checks, of the target as
+your config has it, and of the files that the commands name, wherever a link
+leads. Change any and it's to be proven again; change one meanwhile and that's
+not proven. What a command uses without naming it as a word of its own, such as
+a script inside `sh -c "..."` or what `basket.sh` calls, isn't looked at.
 
-`--only ID` takes that finding alone. It exits 0 if every finding is proven
-on every target it's `on`, 1 if the fault didn't show in one, and 2 if that
-couldn't be told: a step broke, a finding has no steps, or it wasn't tried on
-one of its targets on this build.
+`--only ID` takes that finding alone. `--prove` exits 0 if every finding is
+proven on every target it's `on`, 1 if the fault didn't show in one, and 2 if
+that couldn't be told: a step broke, a finding has no steps, or it wasn't tried
+on one of its targets on this build.
 
-**What the steps do is really done, up to 12 times**: what they buy, send or
-delete is bought, sent or deleted. So a site that isn't on this machine is
-refused without `--not-local`. Have `before` make what each try needs, with
-`{run}` in its name.
+## The answers
+
+Of a finding on a target, the first of these that's so:
+
+| | |
+| --- | --- |
+| its steps aren't proven there | couldn't tell |
+| they, what they use or the target changed meanwhile | couldn't tell |
+| the fault showed in a try | **still there** |
+| in a try a step broke, or the page was neither right nor wrong, or both | couldn't tell |
+| `right` was on the page before the last step, and wasn't in the proof | couldn't tell |
+| fewer tries went right than it takes | couldn't tell |
+| the fault was once seen on this build | couldn't tell |
+| all went right | **fixed** |
+
+So a page that didn't load, a button that was renamed or a run that was stopped
+is never "fixed". `--build` is what tells one version from another; whether
+that's the one that runs, only you know.
+
+The tries end at the first that shows the fault. One that couldn't tell doesn't
+end them, as the next may show it, but three in a row for the same reason do.
+Else how many it takes depends on how often the fault showed in the proof:
+
+| Showed in | Tries that have to go right |
+| --- | --- |
+| 3 of 3 | 3 |
+| 3 of 4 | 5 |
+| 3 of 6 | 9 |
+| 3 of 9 | 14 |
+| 3 of 12 | 19 |
+
+With these, a fault that's still there is proven and then called fixed in under
+4 of 100 cases, however often it shows. The likeliest to be is one that rarely
+shows and got its proof by luck: of those that show in 1 try of 10 and are
+proven, it's 1 in 4. So the line printed has both numbers.
+
+A finding is fixed if it is on every target in its `on`, and still there if
+it's still there on one. They can be tried one at a time: for a target that
+this command wasn't given, the last whole sitting on the same `--build` and
+`--site` counts.
+
+It exits 0 if every finding is fixed, 1 if one is still there, and 2 if none is
+and one couldn't be told. A finding without steps can't be told.
+
+**What the steps do is really done, up to 12 times in a proof and 19 in a
+replay**: what they buy, send or delete is bought, sent or deleted. So a site
+that isn't on this machine is refused without `--not-local`. Have `before` make
+what each try needs, with `{run}` in its name.
 
 ## What's kept
 
-The tries, and a picture of how they ended, are in a SQLite database beside
-the file, `shop.replay.db`. A picture can show whatever the page did, so it's
-for your user alone. If it's stopped, the same command, given next, keeps the
-findings that were done and begins the one it was at again. Secrets are
+The tries of both, and a picture of how they ended, are in a SQLite database
+beside the file, `shop.replay.db`, which the first `--prove` makes. The answers
+are worked out from it each time. A picture can show whatever the page did, so
+it's for your user alone. If it's stopped, the same command, given next, keeps
+the findings that were done and begins the one it was at again. Secrets are
 typed and kept out as [a walk's](walk.md#secrets) are.
