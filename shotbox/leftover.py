@@ -22,13 +22,10 @@ class Guard:
         self.beside = subprocess.Popen([sys.executable, __file__], stdin=subprocess.PIPE, start_new_session=True)
         self.beside.stdin.write(f"{self.word}\n".encode())
         self.beside.stdin.flush()
-        # From here on, so that the guard isn't one of those it ends.
-        os.environ[NAME] = self.word
         self.awaited = False    # whether a browser may still be to come
 
     def close(self):
         """End all of it, and say whether it's gone."""
-        del os.environ[NAME]
         with contextlib.suppress(OSError):
             self.beside.communicate(b"" if self.awaited else b"up\n")
         # The guard may itself have been killed.

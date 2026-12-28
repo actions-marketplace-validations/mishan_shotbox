@@ -1,10 +1,12 @@
 # Targets
 
 `shotbox target` lends a test a clean machine with a real browser on it.
-Today that is an Android phone in the emulator, with its own Chrome.
+That is an Android phone in the emulator, with its own Chrome, or a browser of
+this machine in a sealed session.
 
 ```sh
 shotbox target list                      # what's in the config, and whether it could start now
+shotbox target found                     # the browsers here that can be driven, as tables for the config
 shotbox target up phone --port 8000      # prints JSON once a press works
 shotbox target act LEASE rotate landscape
 shotbox target down LEASE                # or --all
@@ -33,6 +35,22 @@ cores = 3
 It needs Python 3.11, the user's systemd, bubblewrap, nftables and `/dev/kvm`. The
 image has to be one whose Chrome lets itself be debugged, as `google_apis`
 ones do. The wrong chromedriver fails `up`, which says which Chrome it met.
+
+A browser of this machine, started by its driver in a sealed session:
+
+```toml
+[chrome]
+kind = "browser"
+driver = "/opt/chromedriver/chromedriver"   # of its Chrome's major version; or geckodriver, 0.30 or later
+capabilities = {}                           # to ask for besides
+window = [1280, 800]
+```
+
+It reaches the ports it was lent and nothing else, so `--internet` fails, and
+its sound goes nowhere. Its pages can't reach its driver, which would start any
+program for them, and nor can those of your other browsers. It needs what a session with `--net loopback` does, and
+nftables. `shotbox doctor` says what's missing to drive Chrome and Firefox, and
+where to get it.
 
 A browser that's already running, on this machine or another, is a target too:
 
@@ -101,6 +119,44 @@ A secret is typed by WebDriver all the same, as an action's words can be read
 by any program on the machine, and so are a step's two taps with `again`. What
 was typed is read back: its letters and digits must be all that the field gained.
 
+`--config FILE`, for `list` and `up`, takes the targets from another file. A
+line above its tables, `use = ["phone"]`, adds those of your own config.
+
+`list --json` is for programs: a list of objects with `name`, `kind`, `why_not`
+(null if it could start now) and `sealed`, whether its browser reaches only what
+it's lent.
+
+`up --proxy PORT` has the browser go by an HTTP proxy of yours on this machine,
+or fails:
+
+| | |
+| --- | --- |
+| `webdriver` | its driver is told to by `capabilities`, so they have to name Chrome, Edge or Firefox, and have only what's known to leave the proxy be, such as a window's size, a language or `--headless`: a profile or an extension, say, is refused. It goes to `localhost` by the proxy too, and is told to send no UDP past it for WebRTC. Tried with Chrome 159 and Firefox 162, not with Edge |
+| `command` | `run` is given the port in `SHOTBOX_PROXY`, and has to say `"proxy": PORT` in its first line. That's its word, which nothing checks, as `up` and a walk's page say: a Chrome still sends WebRTC's UDP past a proxy unless its `webrtc.ip_handling_policy` is `disable_non_proxied_udp` |
+| `browser`, `android` | the proxy is set, but they go to the ports they're lent directly. Those and the proxy are all they reach |
+
+A browser that isn't sealed can still leak. In Chrome, a page that names a TURN
+server has that name looked up in this machine's DNS, not by the proxy, so it can
+send out data in names. Nor is its driver kept to the proxy, or what a page has
+another program on this machine do. Where nothing may leak, use a `browser`
+target.
+
+## From Python
+
+```python
+import shotbox
+
+with shotbox.lent("chrome", ports=[8000], seconds=300) as browser:
+    browser.go("http://localhost:8000/", 30)
+    print(browser.title(), browser.run("return innerWidth"))
+```
+
+The lease, and all it started, ends with the block, or after `seconds` (1800).
+`config` is a file of targets, `proxy` is as `up`'s, and `capabilities` are
+added to the target's, their lists and tables too. It raises `shotbox.Refused` where the driver says no, and
+`shotbox.Silent` where nothing answers. `shotbox.on_the_internet(address)` is
+whether an IP address is there, and not this machine's or of a network it's on.
+
 ## Leases
 
 A lease ends at `down`, or when its time is up, counted from asking
@@ -118,7 +174,8 @@ set to this machine's.
 
 ## Its network
 
-This is of the `android` kind; nothing seals the others. The phone reaches the ports it was given and nothing else: not this
+This is of the `android` kind; `browser` is lent its ports alone, and nothing
+seals the others. The phone reaches the ports it was given and nothing else: not this
 machine's others, the LAN or the internet. `--internet` lets it reach the
 web, ports 80 and 443, by an HTTP proxy that refuses this machine and its
 networks. What ignores the system's proxy, and IPv6, stay cut off. One way

@@ -26,7 +26,7 @@
     shotbox pad press|stick|trigger|neutral ...     (inside a session) work a gamepad
     shotbox a11y tree|diff|lint|click|contrast|...  (inside a session) the accessible tree
     shotbox check --window RE [-- COMMAND...]       its names, contrast and Tab order, together
-    shotbox target list | up NAME | act | down      a clean phone's browser, on a lease
+    shotbox target list | found | up NAME | act | down  a clean phone's or a sealed browser, on a lease
     shotbox walk WALK.toml --on TARGET --out DIR    the same steps in each target's browser, on one page
     shotbox findings FILE.toml --out DIR            what testing found, checked and made one page
     shotbox mcp [--allow FILE]                      sessions for an agent, over MCP (stdio)
@@ -63,7 +63,7 @@ import urllib.parse
 import wave
 from pathlib import Path
 
-from . import __version__, a11y, color, findings, kept, mcp, mutation, pad, sound, targets, term, usage, walk, x, xtest
+from . import __version__, a11y, browser, color, findings, kept, mcp, mutation, pad, sound, targets, term, usage, walk, x, xtest
 from . import check as checks
 from .options import Parser
 from .screen import Screen, SessionError, Unchanged, drop_tree, hushed, mark_redacted, wheel
@@ -641,7 +641,8 @@ def cmd_doctor(argv):
                        "each; fails if what every session needs "
                        "is missing.").parse_args(argv)
     missing = []
-    for part, check in NEEDS.items():
+    browsers = {"target: Chrome": browser.chrome_lacks, "target: Firefox": browser.firefox_lacks}
+    for part, check in (NEEDS | browsers).items():
         why = check()
         print(f"no    {part}: {why}" if why else f"ok    {part}")
         missing += [part] * bool(why)
