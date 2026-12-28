@@ -378,6 +378,9 @@ export async function shoot (context, pages, {
             await wind(of, page, net);
 
         const masks = [...mask, ...p.mask ?? []], covered = [], asked = net.asked();
+        /* Others than `see', as the page may have left for another by now. */
+        const bars = await within(page.evaluateHandle(eyes));
+        await within(bars.evaluate((e) => e.settle()));
         const png = await net.during(until === null ? [] : asked, () => picture(of, tab, view, masks, check));
         await check('masks', async () =>
         {
@@ -408,6 +411,7 @@ export async function shoot (context, pages, {
             }
         };
         await whole(hidden);
+        await within(bars.evaluate((e) => e.unsettle()));
         const { windows, doubts, gone } = await stops(of, tab, view, see, masks, whole);
         await check('contents', async () => [...told.contents, ...await ask(of, blank, png.toString('base64')) === false ? [] : [['nothing shows on it']]]);
         await check('frames', () => told.frames);

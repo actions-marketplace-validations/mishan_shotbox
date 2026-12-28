@@ -18,7 +18,7 @@ import { beforeAfter, layout } from '../node/index.mjs';
 import { compare } from '../node/compare-page.mjs';
 import { readShots } from '../node/flows/shots.mjs';
 import { doubtsOf } from '../node/verdict.mjs';
-import { both, browser, dir, go, join, opened, photo, run, sale, scrolled, shell, spread, test, words } from './before-after.mjs';
+import { bar, both, browser, dir, go, join, opened, photo, run, sale, scrolled, shell, spread, test, words } from './before-after.mjs';
 
 test('before-after: each kind of change is found, the most changed first, and only those', async () =>
 {
@@ -122,6 +122,33 @@ test('before-after: empty rows that only one side has stretch no mark, and are o
     assert.ok(changed.find((v) => v.page === 'beside').places[0].pixels < 20, 'as big as what differs in it');
     assert.ok(places('block').length === 1 && places('block')[0][1] >= 108, `one part, with what's empty in it: ${JSON.stringify(places('block'))}`);
     assert.ok(places('alone').length === 2 && places('alone')[0][0] >= 176 && places('alone')[1].every((h) => h > 0 && h <= 24), JSON.stringify(places('alone')));
+});
+
+/* In the picture of the whole page a bar at the window's foot would lie across what's there. */
+test('before-after: a bar at the foot hides nothing of the whole page, and is no change where the page got longer', async () =>
+{
+    const page = (first, under, rows = 60) => `<h1>${first}</h1>${words(rows)}<p style="position:absolute;top:860px">Sale in ${under}</p>
+        <div style="height:60px"></div>`, sticky = (body) => `<main>${body}<nav style="position:sticky;bottom:0;height:60px;background:#ccc">Home</nav></main>`;
+    const fixed = (body, name = 'Home') => `${body}<nav style="position:fixed;bottom:0;left:0;width:100%;height:60px;background:#ccc;transition:all 1s">${name}</nav>`;
+    const sites = ['one', 'two'].map((side, n) => ({
+        under: fixed(page('Shop', side)), both: fixed(page(side, side)), sticky: sticky(page(side, side)),
+        kept: `${words(60)}<div style="position:absolute;top:400px;left:0;width:100%;height:300px;transform:scale(1)">${bar('bottom:0').replace('Home', side)}</div>
+            <div style="position:absolute;top:100px;height:200px;overflow:auto;background:#fff">${sticky(words(20)).replace('Home', side)}</div>`,
+        sheet: `${words(60)}<div role="dialog" aria-modal="true">${bar('bottom:0').replace('Home', side)}</div>`,
+        longer: fixed(page('Shop', 'May', 60 + 9 * n)), renamed: fixed(page(side, 'May'), side) }));
+    const { changed, doubted } = await both(...sites);
+    const at = (name) => { const v = changed.find((v) => v.page === name); return [v.stop, v.places.map(({ after }) => after.y).sort((p, q) => p - q)]; };
+    const near = (y, want) => Math.abs(y - want) <= 24;
+
+    assert.deepEqual(doubted.map((v) => v.page), ['kept'], 'for its box that scrolls');
+    assert.equal(at('under')[0], null, 'told by the picture of the whole page');
+    assert.ok(near(at('under')[1][0], 860) && at('under')[1].length === 1, JSON.stringify(at('under')));
+    for (const name of ['both', 'sticky'])
+        assert.ok(at(name)[1].length === 2 && near(at(name)[1][1], 860), JSON.stringify([name, at(name)]));
+    for (const [name, ...want] of [['kept', 240, 640], ['sheet', 840]])
+        assert.ok(at(name)[1].length === want.length && at(name)[1].every((y, n) => y >= want[n] && y < want[n] + 60), `left where it is: ${JSON.stringify([name, at(name)])}`);
+    assert.equal(at('longer')[1].length, 1, JSON.stringify(at('longer')));
+    assert.ok(at('renamed')[1].length === 2 && at('renamed')[1][1] > 1500, `the bar itself, once, at the end: ${JSON.stringify(at('renamed'))}`);
 });
 
 test('before-after: two runs of one build have no changes, however slow its server', async () =>

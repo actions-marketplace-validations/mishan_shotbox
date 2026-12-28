@@ -14,6 +14,7 @@ export const eyes = () =>
 {
     const walk = (root) => [...root.querySelectorAll('*')].flatMap((e) => e.shadowRoot ? [e, ...walk(e.shadowRoot)] : e);
     const name = (e) => `${e.localName}${e.id && `#${e.id}`}${[...e.classList].slice(0, 2).map((c) => `.${c}`).join('')}`;
+    const up = (e) => e.parentElement ?? e.getRootNode().host;
     const shows = (e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true });
     const drawn = (e) => e.matches('img, svg, canvas, video');
     const texts = (e) => [...e.childNodes].filter((n) => n.nodeType === 3 && n.data.trim());
@@ -49,6 +50,14 @@ export const eyes = () =>
     const seen = new Map();
     /* Whoever else looks at this page, or a frame, has paused the same. */
     const endless = window[Symbol.for('shotbox: endless')] ??= new Set();
+    const settled = [];
+    /* Whether what's fixed in it is fixed to it, and not to the window. */
+    const holds = (e) =>
+    {
+        const s = getComputedStyle(e);
+        return ['transform', 'translate', 'scale', 'rotate', 'perspective', 'filter', 'backdropFilter'].some((name) => (s[name] ?? 'none') !== 'none')
+            || /paint|layout|strict|content/.test(s.contain) || /transform|translate|scale|rotate|perspective|filter/.test(s.willChange);
+    };
     const note = () =>
     {
         for (const e of here())
@@ -144,6 +153,44 @@ export const eyes = () =>
 
         frames,
 
+        /* What stays at the window's top or foot put at the page's, where someone
+           scrolled there has it: in a picture of the whole page it would lie across
+           the middle, over what's there. By an animation, which adds to the page's own
+           style and starts no transition of it. */
+        settle ()
+        {
+            const end = Math.max(0, document.documentElement.scrollHeight - innerHeight), put = new Set();
+            for (const e of walk(document))
+            {
+                const { position } = getComputedStyle(e), r = e.getBoundingClientRect(), over = [];
+                for (let p = up(e); p; p = up(p))
+                    over.push(p);
+                if (!/fixed|sticky/.test(position) || over.some((p) => put.has(p)) || e.closest('dialog:modal, [aria-modal=true]'))
+                    continue;
+                let by = 0;
+                if (position === 'sticky')
+                {
+                    /* One in a box that scrolls stays in that. */
+                    if (over.some((p) => p !== document.body && p !== document.documentElement && !/^(visible|clip)$/.test(getComputedStyle(p).overflowY)))
+                        continue;
+                    const was = [e.style.getPropertyValue('position'), e.style.getPropertyPriority('position')];
+                    e.style.setProperty('position', 'static', 'important');
+                    by = e.getBoundingClientRect().top - r.top;
+                    e.style.setProperty('position', ...was);
+                }
+                /* One in a box that's transformed goes with the page. */
+                else if (r.height <= 0.9 * innerHeight && !over.some(holds))
+                    by = (innerHeight - r.bottom < r.top / 2 ? end : 0) - scrollY;
+                if (by)
+                {
+                    put.add(e);
+                    settled.push(e.animate({ translate: `0 ${by}px` }, { duration: 0, fill: 'forwards', composite: 'add' }));
+                }
+            }
+        },
+
+        unsettle: () => settled.splice(0).forEach((a) => a.cancel()),
+
         /* Where the window is, and how much of its top and its foot is under what
            stays there as the page is scrolled, or what's in that: a column with
            nothing of the page under it is no bar. Nor is what fills the window, and
@@ -152,7 +199,7 @@ export const eyes = () =>
         {
             await still();
             const page = document.documentElement, at = { x: scrollX, y: scrollY, wide: page.scrollWidth, tall: page.scrollHeight, top: 0, foot: 0, by: null };
-            const all = walk(document), up = (e) => e.parentElement ?? e.getRootNode().host, stays = new Set(all.filter((e) =>
+            const all = walk(document), stays = new Set(all.filter((e) =>
             {
                 const { position, top, bottom } = getComputedStyle(e), r = e.getBoundingClientRect();
                 return position === 'fixed' || position === 'sticky' && (r.top <= parseFloat(top) + 1 || r.bottom >= innerHeight - parseFloat(bottom) - 1);

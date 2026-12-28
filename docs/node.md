@@ -359,8 +359,10 @@ to run with nothing changed: mask it.
 then one of the window at every half of its height going down (less where bars
 cover more than half, so that nothing is under one each time), across too where
 the page is wide, and one more half a window back up from the end, all after
-`open` if there's one. What a bar covers in the first, and what shows only in
-sight or as the page is scrolled, are in the others. The page's clock stands at
+`open` if there's one. In the first, a bar that stays at the window's top or
+foot is at the page's, as when scrolled there, and not across what's between.
+What it covers there, and what shows only in sight or as the page is scrolled,
+are in the others. The page's clock stands at
 `time` for the first and goes on by 0.6 s at each of these, for what waits for
 a scroll to end. What never stops moving is held at its start, at half its way
 and at each of its keyframes, a picture for each. Where only the window's
