@@ -21,6 +21,10 @@
   every read-only text view outside a web page when measured again with
   `--from`: it doesn't say whether anything's in it. Save it again.
 
+- `layout` and `sweep` look for one kind more, `faint`, so a sweep can find
+  faults its `known` file doesn't have. Fix them, `ignore` them, or save it
+  again.
+
 - A lint or contrast line on an editable field in a web page no longer
   ends with what's typed in it, only its field's name, if it has one:
   what's typed can be anything.
@@ -33,6 +37,10 @@
   `small.slice`, not `shotbox-NAME-programs.slice`.
 
 ### Added
+
+- `layout` and `sweep` find an icon button's icon, or the edge of a field,
+  check box or switch, with less than 3:1 contrast (WCAG 1.4.11): kind
+  `faint` ([node.md](docs/node.md#layout)).
 
 - `shotbox findings FILE.toml --out DIR` checks what testing found and
   makes one page of it; `--draft` starts the file from a walk's results.
