@@ -19,7 +19,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { reportHtml } from './before-after-html.mjs';
-import { compare, size, smaller } from './compare-page.mjs';
+import { compare, patched, size, smaller } from './compare-page.mjs';
 import { nameOf } from './shoot.mjs';
 import { verdict } from './verdict.mjs';
 import { fresh, why, within } from './visit.mjs';
@@ -78,8 +78,21 @@ export async function beforeAfter (browser, before, after, {
             : await ask(compare, { ...Object.fromEntries(['before', 'after'].map((side, s) => [side, { png: pngs[s].toString('base64'), masks: masks[s] }])),
                 most: PLACES, cut: sides.some((v) => v.cut) }).catch((e) => ({ why: why(e) })) });
 
+        /* The picture of a whole page has a bar at the window's foot across its
+           middle. What's under it is in the window's pictures, and the bar at the
+           page's end in the last: put there, it covers nothing between. */
+        const uncovered = async ({ dir, windows }, png) =>
+        {
+            const all = windows.filter((w) => !w.x && !w.part), foot = Math.max(...all.map((w) => w.foot).filter((n) => n <= a.height / 2));
+            const top = a.height - foot, last = all.reduce((p, q) => q.y > p.y ? q : p), over = all.find((w) => w.y + w.top <= top && w.y + a.height - w.foot >= top + foot);
+            if (!(foot > 0) || !over)
+                return png;
+            const patches = [[over, top - over.y, top], [last, top, last.y + top]].map(async ([w, y, to]) =>
+                ({ png: (await fs.readFile(path.join(dir, w.file))).toString('base64'), y, to, height: foot }));
+            return Buffer.from(await ask(patched, { png: png.toString('base64'), patches: await Promise.all(patches) }), 'base64');
+        };
         let shown = await both(sides.map((v) => v?.file)), stop = null;
-        const found = await against(shown, sides.map((v) => (v?.masks ?? []).flatMap((m) => m.boxes ?? [])));
+        const boxes = sides.map((v) => (v?.masks ?? []).flatMap((m) => m.boxes ?? [])), found = await against(shown, boxes);
         let most = found;
         /* What the picture of the whole page doesn't have, the window's may. */
         if (found.pixels === 0)
@@ -95,6 +108,14 @@ export async function beforeAfter (browser, before, after, {
             }
             if (stop)
                 stop.count = found.windows.filter((w) => w.pixels > 0).length;
+        }
+        else if (found.pixels)
+        {
+            const pngs = await Promise.all(sides.map((v, s) => uncovered(v, shown.pngs[s]).catch(() => shown.pngs[s]))), sizes = shown.sizes;
+            const pair = { pngs, sizes, alike: pngs[0].equals(pngs[1]) }, its = await against(pair, boxes);
+            /* The page is changed by its own picture; this is only where. */
+            if (its.pixels)
+                [shown, most] = [pair, its];
         }
         /* One that can't be read is as good as not drawn. */
         const small = await made(shown, smaller);

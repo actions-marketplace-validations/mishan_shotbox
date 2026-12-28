@@ -124,31 +124,50 @@ test('before-after: empty rows that only one side has stretch no mark, and are o
     assert.ok(places('alone').length === 2 && places('alone')[0][0] >= 176 && places('alone')[1].every((h) => h > 0 && h <= 24), JSON.stringify(places('alone')));
 });
 
-/* In the picture of the whole page a bar at the window's foot would lie across what's there. */
-test('before-after: a bar at the foot hides nothing of the whole page, and is no change where the page got longer', async () =>
+test('before-after: what a bar at the foot covers in the whole page is shown and outlined, and the bar is no change where the page got longer', async () =>
 {
     const page = (first, under, rows = 60) => `<h1>${first}</h1>${words(rows)}<p style="position:absolute;top:860px">Sale in ${under}</p>
         <div style="height:60px"></div>`, sticky = (body) => `<main>${body}<nav style="position:sticky;bottom:0;height:60px;background:#ccc">Home</nav></main>`;
-    const fixed = (body, name = 'Home') => `${body}<nav style="position:fixed;bottom:0;left:0;width:100%;height:60px;background:#ccc;transition:all 1s">${name}</nav>`;
+    const fixed = (body, name = 'Home') => `${body}${bar('bottom:0').replace('Home', name)}`;
     const sites = ['one', 'two'].map((side, n) => ({
         under: fixed(page('Shop', side)), both: fixed(page(side, side)), sticky: sticky(page(side, side)),
-        kept: `${words(60)}<div style="position:absolute;top:400px;left:0;width:100%;height:300px;transform:scale(1)">${bar('bottom:0').replace('Home', side)}</div>
-            <div style="position:absolute;top:100px;height:200px;overflow:auto;background:#fff">${sticky(words(20)).replace('Home', side)}</div>`,
-        sheet: `${words(60)}<div role="dialog" aria-modal="true">${bar('bottom:0').replace('Home', side)}</div>`,
         longer: fixed(page('Shop', 'May', 60 + 9 * n)), renamed: fixed(page(side, 'May'), side) }));
     const { changed, doubted } = await both(...sites);
-    const at = (name) => { const v = changed.find((v) => v.page === name); return [v.stop, v.places.map(({ after }) => after.y).sort((p, q) => p - q)]; };
-    const near = (y, want) => Math.abs(y - want) <= 24;
+    const at = (name) => changed.find((v) => v.page === name).places.map(({ after }) => after.y).sort((p, q) => p - q);
 
-    assert.deepEqual(doubted.map((v) => v.page), ['kept'], 'for its box that scrolls');
-    assert.equal(at('under')[0], null, 'told by the picture of the whole page');
-    assert.ok(near(at('under')[1][0], 860) && at('under')[1].length === 1, JSON.stringify(at('under')));
+    assert.deepEqual([doubted, changed.length], [[], 5]);
     for (const name of ['both', 'sticky'])
-        assert.ok(at(name)[1].length === 2 && near(at(name)[1][1], 860), JSON.stringify([name, at(name)]));
-    for (const [name, ...want] of [['kept', 240, 640], ['sheet', 840]])
-        assert.ok(at(name)[1].length === want.length && at(name)[1].every((y, n) => y >= want[n] && y < want[n] + 60), `left where it is: ${JSON.stringify([name, at(name)])}`);
-    assert.equal(at('longer')[1].length, 1, JSON.stringify(at('longer')));
-    assert.ok(at('renamed')[1].length === 2 && at('renamed')[1][1] > 1500, `the bar itself, once, at the end: ${JSON.stringify(at('renamed'))}`);
+        assert.ok(at(name).length === 2 && Math.abs(at(name)[1] - 860) <= 24, JSON.stringify([name, at(name)]));
+    assert.equal(at('longer').length, 1, JSON.stringify(at('longer')));
+    assert.ok(at('renamed').length === 2 && at('renamed')[1] > 1500, `the bar itself, once, at the end: ${JSON.stringify(at('renamed'))}`);
+});
+
+test('before-after: a page isn\'t altered for its pictures: what it sees of itself, and its own animations, are as they were', async () =>
+{
+    const told = [], page = `<style>header:not([style]) { background: gold }</style>${words(60)}<div style="height:60px"></div>
+        <main><header style="position:sticky;bottom:60px">Shop</header></main><header class="stuck">Shop</header>${bar('bottom:0')}
+        <style>.stuck { position: sticky; bottom: 60px }</style><script>
+            const nav = document.querySelector('nav'), was = {};
+            const same = (what, is) => { if ((was[what] ??= is) !== is) tell('nav: ' + what + ' ' + is); };
+            new MutationObserver((all) => all.forEach((m) => tell(m.target.localName + ' has another ' + m.attributeName))).observe(document.body, { attributes: true, childList: true, subtree: true });
+            /* Chromium may have the window 1 x 1 px for a moment as it draws the first picture. */
+            new IntersectionObserver((all) => all.forEach((e) => e.rootBounds.width > 1 && same('in sight', String(e.isIntersecting)))).observe(nav);
+            new ResizeObserver((all) => all.forEach((e) => same('height', e.contentRect.height))).observe(nav);
+            const slide = nav.animate({ translate: '0 -60px' }, { duration: 100, fill: 'forwards' });
+            slide.onremove = slide.oncancel = () => tell('its animation is gone');
+            onscroll = () => { if (nav.getAnimations().length !== 1) tell('it has other animations'); };
+            onload = () => tell('here');
+        </script>`;
+    const { views } = await run({ a: page }, {}, ['a'], {}, (context) => context.exposeBinding('tell', (_, what) => told.push(what)));
+    assert.ok(told.length && views[0].windows.length > 2);
+    assert.deepEqual([...new Set(told)], ['here']);
+});
+
+test('before-after: a bar that an animation of its own has moved elsewhere is changed', async () =>
+{
+    const page = (to) => ({ a: `${words(60)}${bar('bottom:0')}<script>document.querySelector('nav').animate({ translate: '0 ${to}px' }, { duration: 100, fill: 'forwards' })</script>` });
+    const { changed } = await both(page(-60), page(-75));
+    assert.equal(changed.length, 1);
 });
 
 test('before-after: two runs of one build have no changes, however slow its server', async () =>

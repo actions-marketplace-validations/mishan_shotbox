@@ -257,6 +257,21 @@ export const compare = async ({ before, after, most, cut = false }) =>
     return { pixels, rounding: rounding.map((n) => found.rows[n].find((y) => y >= 0)), masked: half && { x: half[0], y: half[1], width: half[2] - half[0] + 1, height: half[3] - half[1] + 1 }, places: places.slice(0, most), more: Math.max(0, places.length - most) };
 };
 
+/* A PNG with rows of others put over it, each `height' of them from `y' to `to'. */
+export const patched = async ({ png, patches }) =>
+{
+    const read = async (it) => createImageBitmap(await (await fetch(`data:image/png;base64,${it}`)).blob());
+    const base64 = (blob) => new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.readAsDataURL(blob); });
+    const picture = await read(png), canvas = new OffscreenCanvas(picture.width, picture.height), at = canvas.getContext('2d');
+    at.drawImage(picture, 0, 0);
+    for (const { png, y, to, height } of patches)
+    {
+        const from = await read(png);
+        at.drawImage(from, 0, y, from.width, height, 0, to, from.width, height);
+    }
+    return base64(await canvas.convertToBlob());
+};
+
 /* Whether a PNG is of one color. */
 export const blank = async (png) =>
 {
