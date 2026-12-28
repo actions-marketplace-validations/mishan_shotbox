@@ -11,6 +11,7 @@ import json
 import os
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -149,6 +150,44 @@ def two_at_once(tmp, name):
     on = [t["name"] for t in json.loads(target("list", "--json", "--config", config)[1]) if t["why_not"]]
     check(not on and os.environ == before, f"{name}: neither lease is left {on}")
     target("down", "--all")
+
+
+def signals_kept(tmp, name):
+    """A script's handlers are its own again once it has its browser, or can't
+    have one; and one is lent to a thread, which can't set any."""
+    heard, got = [], []
+
+    def mine(*_):
+        heard.append(1)
+    was = {sig: signal.signal(sig, mine) for sig in (signal.SIGTERM, signal.SIGHUP)}
+
+    def kept():
+        return all(signal.getsignal(sig) is mine for sig in was)
+    try:
+        with shotbox.lent(name, config=tmp / f"{name}.toml", seconds=60) as page:
+            inside = kept()
+            os.kill(os.getpid(), signal.SIGTERM)
+            check(inside and heard == [1] and page.run("return 1") == 1, f"{name}: a script's own handler hears a signal in the block, and it goes on {heard}")
+        check(kept(), f"{name}: and after it")
+        (tmp / "ends.toml").write_text(f'[ends]\nkind = "browser"\ndriver = "{program(tmp / "ends/chromedriver", "exit 3")}"\n')
+        for bad in ("none", "ends"):
+            try:
+                with shotbox.lent(bad, config=tmp / "ends.toml", seconds=60):
+                    got.append("lent")
+            except SessionError as e:
+                got.append(str(e))
+        check(kept() and "no target none" in got[0] and "ends didn't start" in got[1], f"{name}: and where none can start {got}")
+
+        def in_a_thread():
+            with shotbox.lent(name, config=tmp / f"{name}.toml", seconds=60) as page:
+                got.append(page.run("return 2"))
+        thread = threading.Thread(target=in_a_thread)
+        thread.start()
+        thread.join()
+        check(got[2:] == [2] and kept(), f"{name}: one is lent to a thread {got[2:]}")
+    finally:
+        for sig, handler in was.items():
+            signal.signal(sig, handler)
 
 
 def in_toml(value):
@@ -478,9 +517,11 @@ def main(tmp):
         by_proxy(tmp, name, conf)
         sealed_by_proxy(tmp, name)
         two_at_once(tmp, name)
-    ended_by_another(tmp, next(iter(here)))
     for name, why in lacks.items():
         print(f"skip  {name}: {why}")
+    for name in [*here][:1]:
+        ended_by_another(tmp, name)
+        signals_kept(tmp, name)
 
 
 if __name__ == "__main__":

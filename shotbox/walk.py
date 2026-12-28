@@ -781,7 +781,8 @@ def pictured(browser, secrets, path, got):
 def leased(name, site, column, ours):
     there = urlsplit(site)
     port = there.port or {"http": 80, "https": 443}[there.scheme]
-    reach = ["--port", str(port)] if there.hostname in LOOPBACK else ["--internet"]
+    # A proxy is the way out by itself.
+    reach = ["--port", str(port)] if there.hostname in LOOPBACK else [] if "--proxy" in ours else ["--internet"]
     got = targets.take(name, "--for", "2h", *reach, *ours)
     try:
         yield got
@@ -1115,11 +1116,15 @@ def run(a, secrets):
     known = targets.config(a.config)
     notes = [*a.note, *(n for name in a.on if name in known for n in targets.by_its_word(name, known[name], a.proxy))]
     lacks = lacking(a.lacks, {*known}, {name: {need for step in steps for need in step.get("needs", [])} for name in a.on}) if a.lacks else {}
+    if not a.proxy and urlsplit(site).hostname not in LOOPBACK:
+        for name in a.on:
+            if targets.kind_of(known.get(name)) == "browser" and ALL not in lacks.get(name, {}):
+                raise SessionError(f"{name} reaches only ports of this machine, not {site}: give the walk a --proxy that does, or take another kind of target")
     found = noted(a.findings)
     ours = targets.reach(a.port, a.config, a.proxy)
     fresh(a.out)
     columns = [column(name, len(steps), "the walk was cut short before it", slow_ms=a.slow, looked_over=checks is not None) for name in a.on]
-    with contextlib.suppress(KeyboardInterrupt, SystemExit):
+    with contextlib.suppress(KeyboardInterrupt, SystemExit), targets.signals_fail():
         for number, one in enumerate(columns, 1):
             one["date"] = time.strftime("%Y-%m-%d %H:%M %Z")
             walk_on(one["target"], number, site, steps, secrets, a.out, a.walk.resolve().parent, checks,

@@ -71,7 +71,9 @@ a word in the variable `SHOTBOX_WALK`.
 
 Case and spacing don't count in words. `within` is how many seconds `go`,
 finding things and `see` each get (default 10). A `localhost` site is lent to the
-target by its port; for any other, the target is given the internet.
+target by its port; for any other, the target is given the internet, or with
+`--proxy` that alone. A `browser` target has no internet to be given, so it
+walks another site only by a proxy.
 
 ## A page that isn't ready
 

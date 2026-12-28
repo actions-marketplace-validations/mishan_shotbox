@@ -978,6 +978,15 @@ def lacking(b, driver):
     asked = json.loads(Path(f"{b.pid}.asked").read_text())
     check(got[1] == [[W]] and asked["ports"] == [b.site, 4001, 4002, 4003] and asked["proxy"] == 4003, f"a file's target, ports and a proxy {got} {asked}")
 
+    away = "http://192.0.2.1"
+    for more, ports, internet in (("--proxy", "4003"), [4003], False), ((), [], True):
+        b.walk(steps[:1], "one", site=away, more=more)
+        asked = json.loads(Path(f"{b.pid}.asked").read_text())
+        check(asked["ports"] == ports and asked["internet"] == internet, f"another site is reached by the proxy or the internet, not both {more} {asked}")
+    own.write_text('[sealed]\nkind = "browser"\ndriver = "true"\n')
+    got = b.walk(steps[:1], "sealed", site=away, more=("--config", str(own)))
+    check(got == (2, []) and "sealed reaches only ports of this machine" in b.said and away in b.said and not b.out.exists(), f"a sealed browser that can't reach it is told before anything starts {got} {b.said}")
+
     heeds = json.dumps({"webdriver": driver["url"], "capabilities": {"browserName": "firefox"}, "proxy": 4003})
     own.write_text(f"""[heeds]\nkind = "command"\nrun = {json.dumps(["sh", "-c", f"echo '{heeds}'; exec sleep 60"])}\n""")
     for more, told in (("--proxy", "4003"), True), ((), False):

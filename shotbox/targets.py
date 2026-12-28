@@ -525,11 +525,32 @@ def keep(lease):
             stop()
 
 
+@contextmanager
+def signals_fail():
+    """A signal that would end us raises meanwhile, so that a lease nobody has
+    been told of ends as by any failure. Only the main thread can set that, and
+    a script's own handlers are back afterwards."""
+    was = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                was[sig] = signal.signal(sig, lambda n, _: sys.exit(128 + n))
+        yield
+    finally:
+        for sig, handler in was.items():
+            signal.signal(sig, handler or signal.SIG_DFL)   # None is one that Python didn't set
+
+
+def kind_of(conf):
+    return conf.get("kind") if isinstance(conf, dict) else None
+
+
 def by_its_word(name, conf, proxy):
     """What isn't known of a target that's to go by a proxy, as notes."""
-    return [f"That {name}'s browser goes by the proxy is its program's word: Chrome can still send WebRTC past one."] if proxy and conf["kind"] == "command" else []
+    return [f"That {name}'s browser goes by the proxy is its program's word: Chrome can still send WebRTC past one."] if proxy and kind_of(conf) == "command" else []
 
 
+@signals_fail()
 def up(a):
     conf = config(a.config).get(a.name)
     if conf is None:
@@ -541,9 +562,6 @@ def up(a):
         asked["owner"] = [a.owner, born(a.owner)]
         if asked["owner"][1] is None:
             raise SessionError(f"there's no process {a.owner} to hold the lease")
-    # As a failure would, end a lease nobody has been told of.
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, lambda n, _: sys.exit(128 + n))
     lease = secrets.token_hex(4)
     state = home("STATE", ".local/state") / "targets"
     log = state / f"{a.name}.log"
@@ -669,7 +687,7 @@ def list_(a):
             why = why_not(db, name, kind)
         except SessionError as e:
             why = str(e)
-        all_.append({"name": name, "kind": conf.get("kind") if isinstance(conf, dict) else None, "why_not": why,
+        all_.append({"name": name, "kind": kind_of(conf), "why_not": why,
                      "sealed": getattr(kind, "sealed", False)})
     if a.json:
         print(json.dumps(all_))
