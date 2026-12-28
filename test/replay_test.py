@@ -122,14 +122,14 @@ class Bench(walk_test.Bench):
         file = self.tmp / f"{name}.toml"
         file.write_text('title = "Shop"\ndate = "2026-12-28"\nsummary = "x"\n' + "".join(
             f'[[finding]]\nid = "{n}"\ntitle = "About {n}"\nseverity = "major"\non = {toml(s.get("on", ["one"]))}\nseen = "x"\nexpected = "y"\nsteps = ["z"]\n'
-            f"[finding.replay]\nright = {toml(s['right'])}\nwrong = {toml(s['wrong'])}\n"
+            "[finding.replay]\n" + "".join(f"{k} = {toml(v)}\n" for k, v in s.items() if k in ("right", "wrong", "look"))
             + "".join("[[finding.replay.step]]\n" + "".join(f"{k} = {toml(v)}\n" for k, v in step.items()) for step in s["step"])
             for n, s in samples.items()))
         file.with_suffix(".replay.db").unlink(missing_ok=True)
         return file
 
     def args(self, file, port, *more, on=("one",), build="old"):
-        return [str(file), "--site", f"http://localhost:{port}", "--build", build, *(x for n in on for x in ("--on", n)), *more]
+        return [str(file), "--site", f"http://localhost:{port}", "--build", build, *(x for n in on for x in ("--on", n)), *map(str, more)]
 
     def replay(self, *args, **kw):
         """In this process, so that a test can put its own in the way."""
@@ -276,6 +276,51 @@ def looks_and_proof(b):
             check(fault("cut") is is_ and bool(unsure) == (is_ is None) and seen.get("cut", []) == found, f"a check that found {found} and couldn't tell {why!r}: {is_}")
 
 
+def page(b):
+    odd = "</style><script>alert(1)</script> & more"
+    look = {"look": f"Is it nice? {odd}", "step": SAMPLES["pay"]["step"][:2]}
+    file = b.write("pay", "sound", "moved", "looks", "bare", name="page", looks=look, bare=SAMPLES["wide"])
+    file.write_text(re.sub(r"\[finding.replay\](?!.*\[finding.replay\]).*", "", file.read_text(), flags=re.S).replace("About sound", odd))
+    got = b.replay(file, b.old, "--prove")
+    check(got == 2 and "3 of 5 proven" in b.said and "not proven: looks, on one, build old: for a person to say" in b.said, f"what's for a person to say isn't proven {got} {b.said}")
+    out = b.tmp / "report"
+    spoil = {"/sound": lambda page: page.replace("KEY", "Sound on"), "/rows": lambda page: page.replace(">Buy<", ">Get it<")}
+    with mock.patch.object(Shop, "spoil", staticmethod(lambda path, page: (200, spoil.get(path, str)(page)))):
+        got = b.replay(file, b.new, "--out", out, build="new")
+    report, text = json.loads((out / "results.json").read_text()), (out / "index.html").read_text()
+    order = [(f["answer"], f["finding"]["id"]) for f in report["findings"]]
+    check(got == 1 and order == [("still there", "sound"), ("couldn't tell", "moved"), ("couldn't tell", "looks"), ("couldn't tell", "bare"), ("fixed", "pay")]
+          and report["summary"] == "5 findings: 1 still there, 3 couldn't tell, 1 fixed" == b.said.splitlines()[-2], f"the worst first, as it's printed {got} {order} {b.said}")
+    at = [text.find(f'<section id="{name}">') for _, name in order]
+    check(-1 not in at and at == sorted(at) and "<h1>5 findings: 1 still there" in text and text.index("nothing to use is") > 0, f"and on the page {at}")
+    check("<script" not in text and text.count("</style>") == 1 and walk_test.html.escape(odd) in text and "default-src 'none'" in text, "what's written shows as text")
+    sides = {f["finding"]["id"]: f["on"][0] for f in report["findings"]}
+    pictures = {name: [side.get(when, {}).get("picture") for when in ("before", "now")] for name, side in sides.items()}
+    check(all(None not in pictures[name] and len({*pictures[name]}) == 2 for name in ("pay", "moved")), f"before and now {pictures}")
+    check(all((out / p).read_bytes().startswith(b"\x89PNG\r") and text.count(f'<img src="{p}"') for two in pictures.values() for p in two if p) and all(pictures["looks"]) and pictures["bare"] == [None, None]
+          and {p.name for p in out.iterdir()} == {"index.html", "results.json", *(p for two in pictures.values() for p in two if p)}, "each beside the page, and in it")
+    kept = replay.Kept(file.with_suffix(".replay.db"), False)
+    first = {row[0]: row[1][:16] + ".png" for row in kept.ask("SELECT finding, picture FROM try JOIN sitting ON sitting.id = sitting JOIN run ON run.id = run WHERE kind = 'prove' AND saw = 'wrong' AND picture IS NOT NULL")}
+    check(first == {name: pictures[name][0] for name in ("pay", "sound", "moved")}, "before is the fault, as the proof saw it")
+    sitting = kept.new("sitting", run=kept.new("run", kind="prove", site="x", build="x", began="x"), finding="x", target="x", hash="x", began="x")
+    for saw in (RIGHT, WRONG, RIGHT):
+        kept.add(sitting, Try(saw), saw.encode())
+    check(kept.picture(sitting)[0] == b"wrong", "also where the proof saw it only now and then")
+    check((sides["pay"]["before"]["build"], sides["pay"]["now"]["build"], sides["pay"]["now"]["tries"], sides["pay"]["before"]["showed"]) == ("old", "new", 3, 3), f"with what each was of {sides['pay']}")
+    had = len(b.tries(file))
+    got = b.replay(file, b.new, "--out", out, build="new")
+    check(got == 2 and "isn't empty" in b.err and len(b.tries(file)) == had, f"a folder with something in it is refused before anything is tried {got} {b.err}")
+    got = b.replay(file, b.old, "--prove", "--out", b.tmp / "none")
+    check(got == 2 and "--prove gives none" in b.err and not (b.tmp / "none").exists(), "a proof has no page")
+
+    def stop(*_):
+        raise KeyboardInterrupt
+    with mock.patch.object(replay, "take", stop):
+        got = b.replay(file, b.new, "--out", b.tmp / "stopped", build="newer")
+    text = (b.tmp / "stopped/index.html").read_text()
+    check(got == 2 and "5 findings: 5 couldn't tell" in text and "<p>stopped</p>" in text and "not tried there" in text, f"a run that's stopped has its page, which says so {got}")
+
+
 def rule(b):
     """Every short row of tries, against the rule written a second time; and by how much chance can fool it."""
     r, w = Try(RIGHT), Try(WRONG)
@@ -321,6 +366,7 @@ def refused(b):
     wrong("has and no are the same", wrong={"see": "x", "has": "cut", "no": "cut"})
     wrong("there's no target elsewhere", on=["one", "elsewhere"])
     wrong("it needs step", step=[])
+    wrong("look is instead of right and wrong", look="Is it nice?")
     wrong("step 1: no such thing as 'tpa'", step=[{**step, "tpa": "x"}])
     wrong("step 1: only is for walks", step=[{**step, "only": ["one"]}])
     wrong("go leaves the site", step=[{**step, "go": "//example.com/"}])
@@ -473,7 +519,7 @@ def how_many(b):
 
 def made_of(b):
     """All that a try is made of is in its fingerprint, and nothing else."""
-    file = b.write("pay", "sound")
+    file = b.write("pay", "sound", "ask", ask={"look": "Is it nice?", "step": SAMPLES["loud"]["step"]})
     config, helper, outside = b.tmp / "shotbox/targets.toml", b.tmp / "ok.sh", b.tmp / "outside"
     outside.mkdir()
     (outside / "far.sh").write_text("true\n")
@@ -482,13 +528,15 @@ def made_of(b):
 
     def prints():
         with mock.patch.dict(os.environ, b.env):
-            return {(case.id, on): replay.fingerprint(case, on) for case in replay.cases(file, [])[0] for on in ("one", "two")}
+            return {(case.id, on): replay.fingerprint(case, on) for case in replay.cases(file, [])[1] for on in ("one", "two")}
     first = prints()
     check(first["pay", "one"] != first["sound", "one"], "each finding has its own")
-    pay, sound, one = {("pay", "one"), ("pay", "two")}, {("sound", "one"), ("sound", "two")}, {("pay", "one"), ("sound", "one")}
+    pay, sound, ask = ({(name, on) for on in ("one", "two")} for name in ("pay", "sound", "ask"))
+    one = {of for of in first if of[1] == "one"}
     for what, at, old, new, whose in (
             ("a step", file, '"Radio"', '"The radio"', sound), ("right", file, "Silence", "Quiet", sound), ("wrong", file, "2 charges", "3 charges", pay),
-            ("ready", file, 'ready = "1"', 'ready = "2"', pay | sound), ("a check", file, '["x"]', '["y"]', pay | sound), ("within", file, "within = 1", "within = 2", pay | sound),
+            ("a look", file, "nice?", "good?", ask),
+            ("ready", file, 'ready = "1"', 'ready = "2"', {*first}), ("a check", file, '["x"]', '["y"]', {*first}), ("within", file, "within = 1", "within = 2", {*first}),
             ("a command's file", helper, "test", "test ", pay), ("one that a link leads to", outside / "far.sh", "true", "false", pay),
             ("the target", config, "900,700", "390,700", one), ("the title", file, "About pay", "Of pay", set()), ("another file", b.tmp / "pid", "", "9", set())):
         text = at.read_text() if at.exists() else ""
@@ -712,7 +760,7 @@ def told(b):
     check(got == 2 and "odd" in b.err and not b.said, f"whatever else goes wrong says nothing of the findings {got} {b.said}{b.err}")
 
 
-GROUPS = {f.__name__: f for f in (looks_and_proof, rule, refused, made_of, orders, how_many, words, proves, fixed_is_fixed, kept, killed, told)} | {
+GROUPS = {f.__name__: f for f in (looks_and_proof, rule, refused, made_of, orders, how_many, words, proves, fixed_is_fixed, page, kept, killed, told)} | {
     f"broken_{name}_{n}": functools.partial(nothing_broken_is_fixed, name=name, n=n) for name, s in SAMPLES.items() for n, _ in enumerate(s["step"], 1)}
 SIDE_BY_SIDE = 6
 

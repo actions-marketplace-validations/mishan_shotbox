@@ -41,7 +41,8 @@
   on the version it was found on, until the fault has shown 3 times.
   Without `--prove` it takes them on a new version, and says of each finding
   whether it's fixed, still there or couldn't be told, which is also its exit
-  status. [docs/replay.md](docs/replay.md).
+  status; `--out DIR` makes a page of them with a picture from before and one
+  from now. [docs/replay.md](docs/replay.md).
 
 - `key` takes X11's names for the symbols of printable ASCII, as
   `xdotool` does: `exclam`, `at`, `question`, `underscore` and the rest,

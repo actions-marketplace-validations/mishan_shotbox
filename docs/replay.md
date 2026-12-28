@@ -8,7 +8,7 @@ on a new version and says of each: fixed, still there, or couldn't tell.
 # On the version they were found on: do the steps show it?
 shotbox replay shop.toml --prove --site http://localhost:8001 --build 1a2b3c4 --on desk
 # On the new one: is it gone?
-shotbox replay shop.toml --site http://localhost:8002 --build 5d6e7f8 --on desk
+shotbox replay shop.toml --site http://localhost:8002 --build 5d6e7f8 --on desk --out report
 ```
 
 `shop.toml` is the file [`shotbox findings`](findings.md) takes. A finding in
@@ -50,6 +50,11 @@ in the file is a table of its own:
 ready = "document.documentElement.dataset.ready"    # as a walk's
 checks = { shortened = ".name", console = ["favicon.ico"] }
 ```
+
+Where only a person can say, a replay has a `look`, the question, instead of
+`right` and `wrong`: `look = "Can the total be read beside the banner?"`. Its
+steps are taken once, for a picture on each version, and the answer is
+"couldn't tell".
 
 ## Right and wrong
 
@@ -151,6 +156,16 @@ and one couldn't be told. A finding without steps can't be told.
 replay**: what they buy, send or delete is bought, sent or deleted. So a site
 that isn't on this machine is refused without `--not-local`. Have `before` make
 what each try needs, with `{run}` in its name.
+
+## The page
+
+`--out DIR`, new or empty, gets `index.html` (no script, no server): what's
+still there, then what couldn't be told and why, then what's fixed, each with
+a picture from the proof and one from now, side by side. `results.json` holds
+the same, and the pictures are beside it.
+
+The pictures are for a person to judge by, and decide nothing here. `right` can
+be on a page for a reason nobody thought of: look at those that are fixed too.
 
 ## What's kept
 
