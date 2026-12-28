@@ -102,6 +102,10 @@ class Try(NamedTuple):
             return NEITHER
         return BOTH if all(after[-1]) else RIGHT if self.fault_ms() is None else WAVERED
 
+    def clean(self):
+        """Whether it went to its end, unchanged, and came to one or the other."""
+        return not self.broke and not self.changed and self.saw() in (RIGHT, WRONG)
+
     def why(self):
         """Why it couldn't tell."""
         return self.broke or ": ".join(filter(None, [WHY[self.saw()], self.note]))
@@ -122,7 +126,7 @@ def proof(tries):
     """Whether these tries prove that the steps find the fault, and why not;
     or None while it takes more of them."""
     for t in tries:
-        if t.changed or t.saw() not in (RIGHT, WRONG):
+        if not t.clean():
             return False, MEANWHILE if t.changed else t.why()
     shown = [t for t in tries if t.saw() == WRONG]
     so = f"the fault showed in {len(shown)} of {len(tries)} tries"
@@ -546,7 +550,7 @@ def proof_of(kept, case, target, made_of):
     for sitting, build in kept.whole(case, target, made_of, kind="prove"):
         tries = kept.tries(sitting)
         if (proof(tries) or [False])[0]:
-            return next(((s, theirs) for s, on, theirs in others if on == build and all(t.saw() in (RIGHT, WRONG) and not t.changed for t in theirs)), (sitting, tries))
+            return next(((s, theirs) for s, on, theirs in others if on == build and all(t.clean() for t in theirs)), (sitting, tries))
         others.append((sitting, build, tries))
     return (others[0][0], others[0][2]) if others else (None, [])
 
@@ -576,7 +580,7 @@ def proven(a, kept, found, without, sat):
         for target in case.on:
             sitting, tries = tries_of(a, kept, "prove", case, target, sat)
             good, why = proof(tries) or (None, "not tried there, or not to the end")
-            stands.append(1 if good is False and all(t.saw() in (RIGHT, WRONG) and not t.changed for t in tries) else 0 if good else 2)
+            stands.append(1 if good is False and all(t.clean() for t in tries) else 0 if good else 2)
             why += when(kept, sitting) + (remark(tries) if good else "")
             if not good:
                 other, by = proof_of(kept, case, target, as_it_is(a.file, case, target))

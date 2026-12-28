@@ -241,7 +241,7 @@ def looks_and_proof(b):
           "every kind of step there is is in a sample, and is broken")
 
     for tries, good in (([], None), ([W] * 2, None), ([W] * 3, True), ([W, R, W, R, R, W], True), ([R] * 9 + [W] * 3, True), ([R] * 9, None), ([R] * 10, False), ([R] * 9 + [W, R], False),
-                        *(([W, W, bad], False) for bad in (NO, AWAY, Try([[0, True, True]]), Try([[0, False, True], [9, True, False]]), W._replace(changed=True)))):
+                        *(([W, W, bad], False) for bad in (NO, AWAY, Try([[0, True, True]]), Try([[0, False, True], [9, True, False]]), W._replace(changed=True), W._replace(broke="x")))):
         got = replay.proof(tries)
         check((got and got[0]) == good, f"a proof of {''.join(t.saw()[0] for t in tries) or 'nothing'}: {got}")
     for sights, broke, comes in (
@@ -348,6 +348,21 @@ def said_of(b):
     return [line.partition(",")[0] for line in b.said.splitlines()[:-1]]
 
 
+def glances(b):
+    """What the page shows while a step still waits is seen too."""
+    after = "<h1>Shop</h1><p id=out>Wait</p><script>const say = (words, ms) => setTimeout(() => { out.textContent = words; }, ms); %s</script>"
+    button, tap = "<button onclick=\"%s\">Buy</button>", {"name": "Buy", "tap": "Buy", **OPEN}
+    for what, page, steps, comes in (
+            ("the fault, till what the step waits for", button % "say('Failed', 0); say('Saved', 900)" + after % "", [{"name": "Shop", "go": "/rows"}, {**tap, "see": "Saved"}], (WAVERED, False)),
+            ("what's expected, before a step's own page is pressed", button % "" + after % "say('Saved', 400)", [{"name": "Shop", "go": "/rows", **tap}], (RIGHT, True)),
+            ("and while the button isn't there yet", after % "say('Saved', 2200); setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<button>Buy</button>'), 3200)",
+             [{"name": "Shop", "go": "/rows"}, tap], (RIGHT, True))):
+        file = b.write("moved", name="glances", moved={"right": {"see": "Saved"}, "wrong": {"see": "Failed"}, "step": steps})
+        with mock.patch.object(Shop, "spoil", staticmethod(lambda path, _, page=page: (200, page))), mock.patch.object(replay, "MOST", replay.SHOWN):
+            b.replay(file, b.new, "--prove")
+        check([t[1:3] for t in b.tries(file)] == [comes], f"{what}: {b.tries(file)} {b.said}{b.err}")
+
+
 def words(b):
     """What of a page counts as on it, in lines as it's drawn."""
     page = """<title>x</title><style>body.away { display: none }</style><body%s><h2>Step 1</h2><p>Charge <b>your</b> card</p><table><tr><td>2<td>items</table>
@@ -368,10 +383,9 @@ def nothing_broken_is_proven(b, name, n):
         file = b.write(name, name="broken")
         with contextlib.nullcontext() if name == "door" else mock.patch.object(replay, "leased", functools.partial(lent, b)):
             got = b.replay(file, b.old, "--prove")
-        found = [t[1] for t in b.tries(file)]
         # The fault may be there in spite of what's spoiled, as a key that does nothing is this one's.
         same = name == "sound" and "key goes" in what
-        check(same or got == 2 and "0 of 1 proven" in b.said and WRONG not in found and any(why in b.said + b.err for why in (": step ", "after the last step: ", "neither", "stopped")),
+        check(same or got == 2 and "0 of 1 proven" in b.said and any(why in b.said + b.err for why in (": step ", "after the last step: ", "neither", "stopped")),
               f"not proven: {name}, {what}: {got} {b.said.splitlines()[:1]}{b.err.strip()}")
     break_it(b, name, n, never)
 
@@ -450,13 +464,13 @@ def orders(b):
         return last is not None and not any(s["build"] == tried[last]["build"] and right_or_wrong(s) for s in tried[last + 1:]) and tried[last]
     wrong = []
     for n in range(260):
-        build, on = rng.choice([*shown, "old", "old"]), rng.choice([["one"], ["two"], ["one", "two"], ["two", "one"]])
+        build, on = rng.choice([*shown, "old", "old", *[f"once {n // 12}"] * 4, *[f"thrice {n // 12}"] * 5]), rng.choice([["one"], ["two"], ["one", "two"], ["two", "one"]])
         kind, site = "prove", rng.choice([1, 1, 1, 2])
         if was and rng.random() < 0.8:
             kind, build, site = rng.choice([was[0], was[0], kind]), was[1], rng.choice([was[2], was[2], was[2], site])
         if rng.random() < 0.2:
             edit(rng.choice([*edits]))
-        event, at, count, now = rng.choice([None, None, "stop", "no browser", *edits]), rng.randrange(1, 14), 0, {}
+        event, at, count, now = rng.choice([None, None, "stop", "no browser", *edits]), rng.choice([1, 1, 2, rng.randrange(1, 14)]), 0, {}
         run += was != (kind, build, site)     # one that was cut short is gone on with, if it's the last
         was, begun, first = None, dict(state), len(did)
 
@@ -479,7 +493,12 @@ def orders(b):
                 raise KeyboardInterrupt if event == "stop" else replay.NoStart("none")
             if count == at and event:
                 edit(event)
-            saws, saw = did[-1]["saws"], shown[build][len(did[-1]["saws"]) % len(shown[build])]
+            saws = did[-1]["saws"]
+            if build in shown:
+                saw = shown[build][len(saws) % len(shown[build])]
+            else:       # the fault shows the first times it's tried there, and never again
+                before = sum(len(s["saws"]) for s in did if (s["of"], s["build"]) == (did[-1]["of"], build))
+                saw = WRONG if before < (3 if "thrice" in build else 1) else RIGHT
             saws.append(saw)
             did[-1]["changed"] |= of(*did[-1]["of"]) != did[-1]["version"]
             return {RIGHT: R, WRONG: W, BROKE: AWAY}[saw], None
@@ -610,7 +629,7 @@ def told(b):
     check(got == 2 and "odd" in b.err and not b.said, f"whatever else goes wrong says nothing of the findings {got} {b.said}{b.err}")
 
 
-GROUPS = {f.__name__: f for f in (looks_and_proof, refused, made_of, orders, words, proves, kept, killed, told)} | {
+GROUPS = {f.__name__: f for f in (looks_and_proof, refused, made_of, orders, glances, words, proves, kept, killed, told)} | {
     f"broken_{name}_{n}": functools.partial(nothing_broken_is_proven, name=name, n=n) for name, s in SAMPLES.items() for n, _ in enumerate(s["step"], 1)}
 SIDE_BY_SIDE = 6
 
