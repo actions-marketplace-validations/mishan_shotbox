@@ -47,7 +47,7 @@ class Device(Android):
             said = f"no answer in {timeout}s"
         if "WRITE_SECURE_SETTINGS" in said:
             raise SessionError("it won't let adb change its settings: on a OnePlus, Oppo or Realme, "
-                               'turn on "Disable permission monitoring" in Developer options')
+                               'turn on "Disable permission monitoring" in Developer options, then restart it')
         raise SessionError(self.clean(f"adb {' '.join(args)}: {said}"))
 
     def lacks(self):

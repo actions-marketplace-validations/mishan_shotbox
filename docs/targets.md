@@ -115,7 +115,7 @@ chromedriver = "/opt/chromedriver"  # of the device's Chrome's major version
 Turn on USB debugging, plug it in and allow this machine on its screen.
 `list` says what's missing if it isn't ready. A PIN or pattern has to be
 unlocked by hand. A OnePlus, Oppo or Realme also needs "Disable permission
-monitoring" turned on in Developer options.
+monitoring" turned on in Developer options, and then a restart.
 
 **Nothing of it is sealed.** It's on its own network, `--internet` changes
 nothing, and this machine's other users can reach its adb and chromedriver. Use a
