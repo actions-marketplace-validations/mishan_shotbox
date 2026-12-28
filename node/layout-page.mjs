@@ -1007,6 +1007,254 @@ export const measure = ({ touch, kinds, ignore, faint: pale }, instead) =>
             add('contrast', el, at.get(el).r, detail, { unsure });
     }
 
+    /* ---- faint ---- */
+
+    /* By computed colors, like the rest, so nothing has to be drawn or
+       scrolled to: what lies on a picture is counted, not guessed at. */
+    const LEAST = 3, CLEAR = [0, 0, 0, 0];
+    const SHAPES = 'path, rect, circle, ellipse, line, polyline, polygon, use';
+    const TOGGLES = ['checkbox', 'radio', 'switch'].map((k) => `input[type=${k}], [role=${k}]`).join();
+    const FIELDS = 'select, textarea, input:not([type=button], [type=submit], [type=reset], [type=image], '
+        + '[type=checkbox], [type=radio], [type=range], [type=color], [type=file])';
+    const scheme = css(root).colorScheme === 'normal' ? document.querySelector('meta[name=color-scheme]')?.content ?? '' : css(root).colorScheme;
+    const canvas = /dark/.test(scheme) && (!/light/.test(scheme) || matchMedia('(prefers-color-scheme: dark)').matches)
+        ? [18, 18, 18, 1] : [255, 255, 255, 1];
+    const masked = (s) => (s.maskImage ?? 'none') !== 'none';
+    const over = (a, b) =>
+    {
+        const o = a[3] + b[3] * (1 - a[3]);
+        return o ? [...[0, 1, 2].map((n) => (a[n] * a[3] + b[n] * b[3] * (1 - a[3])) / o), o] : CLEAR;
+    };
+    const thin = ([r, g, b, a], o) => [r, g, b, a * o];
+    /* The ::before and ::after there are to see. */
+    const pseudos = (el) => ['::before', '::after'].flatMap((p) => pseudo(el, p) ?? []).filter((q) => +q.opacity
+        && q.visibility === 'visible' && !/^0( 0)?$/.test(q.scale) && !/^matrix\((0,|[^,]+, 0, 0, 0,)/.test(q.transform));
+    const tinted = (el) => pseudos(el).some(filled);
+    const layers = !kinds.includes('faint') ? [] : items.filter((i) => !i.hidden && !i.el.ownerSVGElement && some(i.r)
+        && (is(i.el, PICTURES) || filled(i.s) || tinted(i.el)));
+    /* What `ink' drawn on `el' comes out as, at the middle of `from', or
+       null if that can't be told. */
+    const seen = (ink, el, from) =>
+    {
+        const [x, y] = mid(from.r);
+        let laid = null;
+        for (let e = el, last = null; ink && e; last = e, e = up(e))
+        {
+            const s = css(e), ground = rgba(s.backgroundColor);
+            if (ink[3] < 0.99)
+                laid ??= layers.filter((i) => (i.order < from.order || i.s.zIndex < 0) && inside(i.r, x, y) && !under(from.el, i.el));
+            /* What else is in `e', over its own color. */
+            for (const i of ink[3] < 0.99 ? laid.filter((l) => l.el !== e && under(l.el, e) && !(last && under(l.el, last))).reverse() : [])
+            {
+                if (i.s.zIndex < 0 || is(i.el, PICTURES) || i.s.backgroundImage !== 'none' || +i.s.opacity !== 1 || masked(i.s) || tinted(i.el))
+                    return null;
+                ink = over(ink, rgba(i.s.backgroundColor));
+            }
+            /* The page's own color goes past its box. */
+            if (ink[3] < 0.99 && (e === root || e === document.body || inside(at.get(e)?.r ?? view, x, y)))
+            {
+                /* A field's picture is its arrow or its tick. */
+                const plain = s.backgroundImage === 'none'
+                    || is(e, 'input, select') && !/gradient/.test(s.backgroundImage) && ground[3] === 1;
+                if (!plain || masked(s) || e !== el && tinted(e))
+                    return null;
+                ink = over(ink, ground);
+            }
+            if (s.filter !== 'none' || s.mixBlendMode !== 'normal')
+                return null;
+            ink = thin(ink, +s.opacity);
+        }
+        return ink && over(ink, canvas);
+    };
+    const light = (c) => [0.2126, 0.7152, 0.0722].reduce((sum, k, n) =>
+        sum + k * (c[n] <= 10.31475 ? c[n] / 255 / 12.92 : ((c[n] / 255 + 0.055) / 1.055) ** 2.4), 0);
+    const ratio = (a, b) => { const [p, q] = [light(a), light(b)]; return (Math.max(p, q) + 0.05) / (Math.min(p, q) + 0.05); };
+    const hex = (c) => `#${c.slice(0, 3).map((n) => Math.round(n).toString(16).padStart(2, '0')).join('')}`;
+
+    let untold = 0;
+    /* `pairs': two colors side by side, either null where it can't be told.
+       One pair that's plain enough is enough. */
+    const judge = (el, r, what, pairs) =>
+    {
+        const best = pairs.filter(([a, b]) => a && b).map(([a, b]) => ({ a, b, by: ratio(a, b) }))
+            .reduce((m, p) => p.by > (m?.by ?? 0) ? p : m, null);
+        /* The focus may be all that marks it, for now. */
+        if (best?.by >= LEAST && what === 'edge' && document.activeElement === el)
+            untold++;
+        if (best?.by >= LEAST || what === 'icon' && !pairs.length)
+            return;
+        if (pairs.some(([a, b]) => !a || !b))
+            untold++;
+        else if (what === 'edge' && !(best?.by >= 1.02))
+            add('faint', el, r, 'has no edge: nothing drawn says where it is', { unsure: true, how: what });
+        else
+            add('faint', el, r, `its ${what}: ${Math.floor(best.by * 100) / 100}:1, ${hex(best.a)} on ${hex(best.b)} (at least ${LEAST})`, { how: what });
+    };
+    const on = (ink, el, from) => [seen(ink, el, from), seen(CLEAR, el, from)];
+    const SIDES = ['Top', 'Right', 'Bottom', 'Left'];
+    const borders = (s) => SIDES.filter((e) => parseFloat(s[`border${e}Width`]) > 0).map((e) => rgba(s[`border${e}Color`]));
+    const quote = (q) => /^("[\s\u200b\ufeff]*"|counter|open-quote|close-quote)/.test(q.content);
+    /* A shadow that's sharp enough to be a line. */
+    const sharp = (w) =>
+    {
+        const [x = 0, y = 0, blur = 0, spread = 0] = (w.replace(/[a-z-]+\([^)]*\)/, '').match(/-?[\d.]+px/g) ?? []).map(parseFloat);
+        return Math.max(Math.abs(x), Math.abs(y)) + spread - blur / 2 > 0;
+    };
+
+    /* What a box's edge is told by: its border, its fill, a ring round it.
+       Each on what's under `from', the one asked about. */
+    const edges = (i, from = i) =>
+    {
+        if (!some(i.r))
+            return { lines: [], fill: [] };
+        const out = up(i.el), rings = i.s.boxShadow === 'none' ? [] : i.s.boxShadow.split(/,(?![^(]*\))/)
+            .filter(sharp).map((w) => /[a-z-]+\([^)]*\)/.exec(w)?.[0]).filter(Boolean).map(rgba);
+        if (i.s.outlineStyle !== 'none' && parseFloat(i.s.outlineWidth) > 0)
+            rings.push(rgba(i.s.outlineColor));
+        const lines = borders(i.s).map((c) => seen(c, i.el, from));
+        const round = lines.length || rings.length || filled(i.s) ? seen(CLEAR, out, from) : null;
+        const plate = lines.length || filled(i.s) ? seen(CLEAR, i.el, from) : null;
+        return { lines: [...lines.flatMap((c) => [[c, round], [c, plate]]), ...rings.map((c) => [seen(c, out, from), round]),
+                         ...pseudos(i.el).flatMap((q) => [...borders(q), ...filled(q) ? [q.backgroundImage === 'none' ? rgba(q.backgroundColor) : null] : []]
+                             .flatMap((c) => { const line = seen(c && thin(c, +q.opacity), i.el, from); return [[line, seen(CLEAR, i.el, from)], [line, seen(CLEAR, out, from)]]; }))],
+                 fill: filled(i.s) ? [[plate, round]] : [] };
+    };
+    const allEdges = (i) => Object.values(edges(i)).flat();
+
+    /* The colors a <use> draws in, as what it names has them from it. */
+    const borrowed = (el) =>
+    {
+        const id = (el.getAttribute('href') ?? el.getAttribute('xlink:href') ?? '').trim();
+        const of = id.startsWith('#') && [el.getRootNode(), document].map((h) => h.getElementById?.(id.slice(1))).find(Boolean);
+        if (!of)
+            return [null];
+        const { color } = css(el);
+        return [of, ...of.querySelectorAll('*')].filter((e) => is(e, SHAPES)).flatMap((e) => ['fill', 'stroke'].flatMap((k) =>
+        {
+            /* Its own is one it's given, or one its parent hasn't. */
+            let v = css(el)[k], o = +css(e)[`${k}Opacity`], set = false;
+            for (let a = e; a; a = a === of ? null : parentOf(a))
+            {
+                const mine = css(a)[k], said = (a.style?.[k] || a.getAttribute(k) || '').toLowerCase();
+                o *= css(a).opacity;
+                if (set || said === 'inherit' || !said && mine === css(parentOf(a) ?? a)[k])
+                    continue;
+                set = true;
+                /* In a rule, currentColor can't be told from the same color. */
+                v = said === 'currentcolor' ? color : !said && mine === css(a).color && mine !== color ? 'url' : mine;
+            }
+            return v === 'none' ? [] : /^(url|context)/.test(v) ? [null] : [thin(rgba(v), o)];
+        }));
+    };
+    const shapeInks = (i) =>
+    {
+        if (i.el.localName === 'use')
+            return borrowed(i.el);
+        const { fill, stroke, strokeWidth, fillOpacity, strokeOpacity } = i.s;
+        const flat = i.el.getBBox?.();
+        return [flat && !(flat.width && flat.height) ? 'none' : fill, parseFloat(strokeWidth) ? stroke : 'none'].flatMap((v, n) =>
+            v === 'none' ? [] : /^(url|context)/.test(v) ? [null] : [thin(rgba(v), +[fillOpacity, strokeOpacity][n])]);
+    };
+    /* What's drawn in `inner', each on what it's drawn on. One with so many
+       shapes is a drawing, not an icon. */
+    const drawnIn = (inner) => inner.filter((i) => i.el.ownerSVGElement).length > 100 ? [[null, null]] : inner.flatMap((i) =>
+    {
+        const { el, s } = i;
+        if (el.ownerSVGElement)
+            return el.localName === 'image' ? [[null, null]]
+                : is(el, SHAPES) && (wide(i.r) || high(i.r)) && !el.closest('defs, clipPath, mask, symbol, pattern, marker')
+                    ? shapeInks(i).filter((c) => !c || c[3]).map((c) => on(c, el, i)) : [];
+        if (!some(i.r))
+            return [];
+        if (is(el, 'img, canvas, video, object, embed, iframe'))
+            return [[null, null]];
+        return [
+            ...masked(s) ? [on(thin(rgba(s.backgroundColor), +s.opacity), up(el), i)]
+                : s.backgroundImage !== 'none' ? [[null, null]] : [],
+            ...(glyphs.get(el) ?? []).map((c) => on(c, el, i)),
+            ...pseudos(el).flatMap((q) => (masked(q) ? [rgba(q.backgroundColor)] : /^url/.test(q.content) ? [null]
+                : !quote(q) ? [rgba(q.color)] : q.backgroundImage === 'none'
+                    ? [...filled(q) ? [rgba(q.backgroundColor)] : [], ...borders(q)] : [null])
+                .map((c) => c && thin(c, +q.opacity)))
+                .filter((c) => !c || c[3]).map((c) => on(c, el, i)),
+        ];
+    });
+    /* Words say what a control is; a cross, or a letter of an icon font, is
+       an icon, and a number is neither. */
+    const worded = new Set(), glyphs = new Map();
+    for (const t of kinds.includes('faint') ? runs : [])
+        if (/\p{L}/u.test(t.text))
+            for (let e = t.lines.some((l) => l.r + sx > 0 && l.b + sy > 0) && t.item.el; e && !worded.has(e); e = up(e))
+                worded.add(e);
+        else if (!/\p{N}/u.test(t.text))
+            glyphs.set(t.item.el, [rgba(t.item.s.color)]);
+    const wordy = (el) => worded.has(el);
+    /* What's in it was walked right after it. */
+    const inIt = (el) =>
+    {
+        const from = at.get(el).order;
+        let end = from;
+        while (end < items.length && under(items[end].el, el))
+            end++;
+        return items.slice(from, end).filter((i) => !i.hidden && i.boxed);
+    };
+
+    const drawnBox = (c) => [c, ...inIt(c.el)].flatMap((i) => i.el.ownerSVGElement ? [] : allEdges(i)).concat(drawnIn([c, ...inIt(c.el)]));
+
+    const looked = kinds.includes('faint') ? controls.filter((c) => !c.roams && !c.el.ownerSVGElement) : [];
+    const fields = looked.filter((c) => is(c.el, FIELDS));
+    const boxes = items.filter((i) => fields.length && i.boxed && !i.hidden && !i.el.ownerSVGElement && high(i.r) < H);
+    for (const c of looked)
+    {
+        if (is(c.el, FIELDS))
+        {
+            /* A border or a line is often on what holds the field. Once
+               something marks it out, a bar it's in says no more. */
+            const round = boxes.filter((i) => i !== c && holds(i.r, c.r)
+                && (high(i.r) <= high(c.r) + 24 && wide(i.r) < W * 0.98
+                    || wide(i.r) <= wide(c.r) + 120 && high(i.r) <= high(c.r) + 60 && !fields.some((o) => o !== c && under(o.el, i.el))))
+                .sort((a, b) => wide(a.r) * high(a.r) - wide(b.r) * high(b.r));
+            const pairs = [];
+            for (const i of [c, ...round])
+            {
+                const { lines, fill } = edges(i, c), marked = pairs.some(([a, b]) => a && b && ratio(a, b) >= 1.02);
+                pairs.push(...lines, ...marked ? [] : fill);
+            }
+            judge(c.el, c.r, 'edge', pairs);
+        }
+        else if (is(c.el, TOGGLES))
+        {
+            if (!(c.el.localName === 'input' && c.s.appearance !== 'none') && !wordy(c.el))
+                judge(c.el, c.r, 'edge', drawnBox(c));
+        }
+        else if (!is(c.el, 'input') && !wordy(c.el))
+        {
+            const inner = inIt(c.el);
+            /* One with a photo in it isn't an icon. */
+            if (inner.some((i) => is(i.el, PICTURES) && Math.max(wide(i.r), high(i.r)) > 64))
+                continue;
+            /* Thin bars make an icon too; anything bigger may be a swatch. */
+            const drawn = drawnIn([c, ...inner]).concat(inner.filter((i) => !i.el.ownerSVGElement && !i.el.childElementCount
+                && Math.min(wide(i.r), high(i.r)) <= 8 && !masked(i.s) && i.s.backgroundImage === 'none').flatMap(allEdges));
+            const inks = [...new Map(drawn.flatMap(([a]) => a ? [[hex(a), a]] : [])).values()];
+            judge(c.el, c.r, 'icon', drawn.concat(inks.flatMap((a, n) => inks.slice(n + 1).map((b) => [a, b]))));
+        }
+    }
+    /* A check box or switch drawn in the label of its own, which is out of sight. */
+    const homes = kinds.includes('faint') ? [document, ...items.flatMap((i) => shadowOf(i.el) ?? [])] : [];
+    for (const el of homes.flatMap((h) => [...h.querySelectorAll('input[type=checkbox], input[type=radio]')]))
+    {
+        if (at.has(el) || el.disabled)
+            continue;
+        const labels = [...el.labels ?? []].flatMap((l) => at.get(l) ?? []);
+        const i = labels.flatMap((l) => inIt(l.el)).find((n) => live({ ...n, quiet: n.el.inert }) && !n.off && !n.el.ownerSVGElement
+            && some(n.r, 7) && wide(n.r) <= 72 && high(n.r) <= 48 && !wordy(n.el));
+        if (i)
+            judge(i.el, i.r, 'edge', drawnBox(i).concat(labels.flatMap(allEdges)));
+    }
+    if (untold)
+        add(KINDLESS, root, view, `icons and edges whose contrast wasn't measured (pictures, on one, a gradient or a filter, or with the focus): ${untold}`, { unsure: true, how: 'faint' });
+
     /* ---- what wasn't looked at ---- */
 
     const waits = items.filter((i) => live(i) && i.el.localName === 'img' && !i.el.complete);

@@ -227,6 +227,47 @@ const PAGES = {
         ['turned off', '<button disabled style="color:#aaa;background:#fff">Not now</button>'],
         ['decoration', '<p aria-hidden="true" style="color:#ddd">~ ~ ~</p>'],
     ],
+    faint: [
+        ['an icon drawn in lines', '<button id="bad1" aria-label="Close" style="background:#fff;border:0"><svg aria-hidden="true" width="20" height="20" fill="none" stroke="#bbb" stroke-width="2"><path d="M2 2 18 18M18 2 2 18"/></svg></button>'],
+        ['an icon the color of the words, through its button and its own', '<a id="bad2" href="#s" aria-label="Star" style="display:inline-block;opacity:.4"><svg width="24" height="24" fill="currentColor" color="#666"><circle cx="12" cy="12" r="9"/></svg></a>'],
+        ['an icon from a sheet', '<svg style="display:none"><symbol id="bin" fill="none" stroke="currentColor"><path d="M2 2h16v16z"/></symbol></svg><button id="bad3" aria-label="Delete" style="background:#fff;border:0;color:#bbb"><svg width="20" height="20"><use href="#bin"/></svg></button>'],
+        ['an icon cut from its color', '<button id="bad4" aria-label="Find" style="background:#fff;border:0"><i style="display:block;width:20px;height:20px;background:#ccc;mask-image:linear-gradient(#000,#000)"></i></button>'],
+        ['an icon that is a letter of a font', '<style>.glyph::before { content: "\\2605"; color: #ccc }</style><button id="bad5" aria-label="Keep" class="glyph" style="background:#fff;border:0"></button>'],
+        ['bars that make a menu', '<button id="bad6" aria-label="Menu" style="background:#fff;border:0"><i style="display:block;width:20px;height:2px;background:#ccc"></i><i style="display:block;width:20px;height:2px;margin-top:4px;background:#ccc"></i></button>'],
+        ['white on a pale button', '<button id="bad7" aria-label="Add" style="background:#8cf;border:0"><svg width="20" height="20"><rect width="20" height="4" fill="#fff"/></svg></button>'],
+        ['a field in a thin gray border', '<input id="bad8" aria-label="Name" style="border:1px solid #ccc">'],
+        ['a field told only by its fill', '<input id="bad9" aria-label="Town" style="border:0;background:#eee">'],
+        ['a border on what holds it', '<div style="width:220px;border:1px solid #ddd;padding:6px"><input id="bad10" aria-label="Find" style="border:0;outline:0;width:200px"></div>'],
+        ['a choice with an arrow of its own', `<select id="bad11" aria-label="Size" style="appearance:none;border:1px solid #ccc;background:#fff url('${PNG(8, 8)}') no-repeat right">
+            <option>Small</select>`],
+        ['a check box of its own', '<input id="bad12" type="checkbox" aria-label="Agree" style="appearance:none;width:24px;height:24px;border:1px solid #ccc">'],
+        ['a switch that is off', '<button id="bad13" role="switch" aria-checked="false" aria-label="Sound" style="width:44px;height:24px;border:0;border-radius:12px;background:#ddd"><i style="display:block;width:20px;height:20px;background:#fff"></i></button>'],
+        ['a switch drawn beside its check box', '<label style="display:flex"><input type="checkbox" style="position:absolute;opacity:0"><span id="bad14" style="width:44px;height:24px;background:#ddd"></span> Email me</label>'],
+        ['a line drawn only for the focus', `<style>.line::before { content: ""; position: absolute; inset: 0; border-bottom: 1px solid #ddd } .line::after { content: ""; position: absolute; inset: 0; border-bottom: 2px solid #06c; transform: scaleX(0) }</style><div class="line" style="position:relative;width:180px"><input id="bad15" aria-label="Name" style="border:0;width:170px"></div>`],
+        ['a tick not shown yet', `<style>.tick::before { content: ""; display: block; width: 14px; height: 14px; background: #000; transform: scale(0) } .tock::after { content: ""; border: 5px solid #000; visibility: hidden }</style><input id="bad16" class="tick" type="checkbox" aria-label="One" style="appearance:none;width:24px;height:24px;border:1px solid #ddd"><input id="bad17" class="tock" type="checkbox" aria-label="Two" style="appearance:none;width:24px;height:24px;border:1px solid #ddd">`],
+        ['a cross that is a letter, and one of an icon font', `<button id="bad18" aria-label="Close" style="background:#fff;border:0"><span aria-hidden="true" style="color:#ccc;font-size:24px">&times;</span></button><button id="bad19" aria-label="Close" style="background:#fff;border:0"><i aria-hidden="true" style="color:#ccc">&#xe5cd;</i></button>`],
+        ['an icon beside a number, or words off the side', `<button id="bad20" aria-label="Likes" style="background:#fff;border:0"><svg width="20" height="20" fill="none" stroke="#ccc"><path d="M2 2 18 18M18 2 2 18"/></svg><span>3</span></button><button id="bad21" style="background:#fff;border:0"><svg width="20" height="20" fill="none" stroke="#ccc"><path d="M2 2 18 18M18 2 2 18"/></svg><span style="position:absolute;left:-9999px">Close</span></button>`],
+        ['a dark field in a dark bar', `<div style="background:#222;padding:12px;width:240px"><input id="bad22" aria-label="Find" style="box-sizing:border-box;width:100%;background:#2a2a2a;border:1px solid #333"></div>`],
+        ['a button past its panel, on what the panel is on', `<div style="background:#111;padding:60px"><div style="position:relative;width:200px;height:60px;background:#fff"><button id="bad23" aria-label="Close" style="position:absolute;top:-45px;right:0;background:none;border:0"><svg width="20" height="20" fill="none" stroke="#222"><path d="M2 2 18 18M18 2 2 18"/></svg></button></div></div>`],
+        ['an icon from a sheet with rules', `<style>.pale { fill: #ddd }</style><svg style="display:none"><symbol id="dot"><path class="pale" d="M2 2h16v16z"/></symbol></svg><button id="bad24" aria-label="Dot" style="background:#fff;border:0"><svg width="20" height="20"><use href="#dot"/></svg></button>`],
+        ['a soft shadow', `<input id="bad25" aria-label="Name" style="border:1px solid #eee;box-shadow:0 4px 20px -10px rgba(0,0,0,.6)">`],
+        ['faint by its own opacity, beside a blank', `<style>.half::before { content: "\\2715"; opacity: .3; color: #222 } .half::after { content: " "; color: #000 }</style><button id="bad26" aria-label="Close" class="half" style="background:#fff;border:0"></button>`],
+        ['a dark icon, and one with a dark plate', '<button aria-label="Close" style="background:#fff;border:0"><svg width="20" height="20" stroke="#555"><path d="M2 2 18 18"/></svg></button><button aria-label="Add" style="background:#fff;border:0"><svg width="20" height="20"><circle cx="10" cy="10" r="10" fill="#060"/><rect width="20" height="4" fill="#fff"/></svg></button>'],
+        ['a pale icon beside words that say it', '<button style="background:#fff;border:0"><svg aria-hidden="true" width="20" height="20" fill="#ccc"><circle cx="9" cy="9" r="9"/></svg> Close</button>'],
+        ['a button in a pale border, with words', '<button style="background:#fff;border:1px solid #ddd">Send</button>'],
+        ['turned off', '<button disabled aria-label="Next" style="background:#fff;border:0"><svg width="20" height="20" fill="#ccc"><circle cx="9" cy="9" r="9"/></svg></button><input disabled aria-label="Code" style="border:1px solid #ddd">'],
+        ['the browser\'s own', '<input aria-label="Name"><input type="checkbox" aria-label="Agree"><select aria-label="Size"><option>Small</select><textarea aria-label="Note"></textarea>'],
+        ['a dark line under a field, and a ring round one', '<input aria-label="Name" style="border:0;border-bottom:1px solid #666"><input aria-label="Town" style="border:0;box-shadow:0 0 0 1px #666">'],
+        ['a pale border round a dark fill', '<input aria-label="Name" style="border:1px solid #ddd;background:#333;color:#fff">'],
+        ['white past a white panel', `<div style="background:#111;padding:60px"><div style="position:relative;width:200px;height:60px;background:#fff"><button aria-label="Close" style="position:absolute;top:-45px;right:0;background:none;border:0"><svg width="20" height="20" fill="none" stroke="#fff"><path d="M2 2 18 18M18 2 2 18"/></svg></button></div></div>`],
+        ['fields in one border', `<div style="display:inline-flex;border:1px solid #555;background:#fff"><select aria-label="In" style="width:60px;height:30px;appearance:none;border:0;background:#f3f4f6"><option>All</select><input aria-label="Find" style="border:0;width:300px"></div>`],
+        ['a card with a strong border for a radio button', `<label style="display:inline-block;border:2px solid #333;padding:9px"><input type="radio" style="position:absolute;opacity:0"><svg width="20" height="20" fill="none" stroke="#ccc"><path d="M2 2 18 18M18 2 2 18"/></svg> List view</label>`],
+        ['a white field on a dark layer beside it', `<div style="position:relative;padding:60px"><div style="position:absolute;inset:0;background:#222"></div><input aria-label="Name" style="position:relative;border:1px solid #ddd;background:#fff"></div>`],
+        ['a dark icon under a ripple', `<style>.wave::before { content: ""; position: absolute; inset: 0; background: #000; opacity: 0 }</style><button aria-label="Close" style="background:#fff;border:0"><span class="wave"><svg width="20" height="20" fill="none" stroke="#333"><path d="M2 2 18 18M18 2 2 18"/></svg></span></button>`],
+        ['a swatch in a button', `<button aria-label="Cream" style="background:#fff;border:0"><span style="display:block;width:24px;height:24px;background:#fef3c7"></span></button>`],
+        ['a line under a filled field, plain against the page', `<style>.fill::before { content: ""; position: absolute; inset: 0; border-bottom: 1px solid rgba(0, 0, 0, .42) }</style><div class="fill" style="position:relative;width:180px;background:rgba(0,0,0,.06)"><input aria-label="Name" style="border:0;background:none;width:170px"></div>`],
+        ['a photo that is a link', `<a href="#p" aria-label="A dog" style="display:inline-block"><img alt="" width="90" height="90" src="${PNG(90, 90, '#eee')}"></a>`],
+    ],
     spilled: [
         ['words past a card', '<div id="bad1" style="height:30px;width:150px;background:#eee">A few words about chairs for the garden, and more of them</div><p style="height:60px"></p>'],
         ['a table past a border', '<div id="bad2" style="width:140px;border:1px solid"><table style="width:360px"><tr><th>Date<th>Item<th>Amount<th>Status</table></div>'],
@@ -380,6 +421,12 @@ test('layout: what can\'t be told is a note, not a finding', { skip: why }, asyn
     await note('<iframe title="Map" srcdoc="<p>NaN"></iframe>', /an iframe, not looked into/);
     await note('<button style="color:#999;background:#fff">x</button>', /2\.8\d*:1, #999999 on #ffffff/);
     await note('<p style="color:#777;background:linear-gradient(#fff,#000)">Words</p><iframe></iframe>', /^an iframe[^:]*: give[^:]*$/);
+    const faint = '<button aria-label="Close" style="border:0;background:none"><svg width="20" height="20" fill="#ccc"><circle cx="9" cy="9" r="9"/></svg></button>';
+    await note(`<div style="background:linear-gradient(#fff,#000)">${faint}</div>`, /icons and edges whose contrast wasn't measured.*: 1/);
+    await note(`<img alt="" src="${PNG(90, 90)}" style="position:absolute;inset:0;width:200px;height:200px"><div style="position:relative">${faint}</div>`, /icons and edges whose contrast wasn't measured.*: 1/);
+    await note('<input aria-label="Name" style="border:0;background:none">', /has no edge/);
+    await note('<input autofocus aria-label="Name" style="border:1px solid #ddd">', /contrast wasn't measured.*: 1/);
+    await note(`<button aria-label="Map" style="border:0">${'<svg><path d="M0 0h9v9z"/></svg>'.repeat(101)}</button>`, /contrast wasn't measured.*: 1/);
     await note('<style>@keyframes in { from { transform: translateX(-90px) } }</style><p style="animation:in 60s">Words</p>', /haven't ended: 1/);
 });
 
@@ -413,6 +460,14 @@ test('layout: without axe-core it says contrast wasn\'t measured, and refuses to
 test('layout and sweep: a CommonJS project can require() them', { skip: !process.features.require_module && 'this Node can\'t' }, () =>
 {
     assert.equal(typeof createRequire(import.meta.url)('../node/sweep.mjs').sweep, 'function');
+});
+
+test('layout: a page dark by its meta alone', { skip: why }, async () =>
+{
+    await on(`<meta name="color-scheme" content="dark"><style>body { background: none }</style>
+        <button id="bad1" aria-label="Close" style="border:0;background:none"><svg width="20" height="20" fill="#222"><circle cx="9" cy="9" r="9"/></svg></button>
+        <button aria-label="Close" style="border:0;background:none"><svg width="20" height="20" fill="#eee"><circle cx="9" cy="9" r="9"/></svg></button>`,
+             async (page) => assert.deepEqual(brief((await layout(page, { kinds: ['faint'] })).findings), ['faint #bad1']));
 });
 
 test('layout: pages that take a name it needs', { skip: why }, async () =>
