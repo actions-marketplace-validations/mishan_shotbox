@@ -61,13 +61,24 @@ def window(toolkit="gtk 3.24.49", **more):
                 **{"bounds": [0, 0, 200, 100], "window": [0, 0, 200, 100], **more})
 
 
-def contrast(nodes, screen, *args, samples=(), hovers=(), pictures=None, tree=None, files=()):
+def contrast(nodes, screen, *args, samples=(), hovers=(), pictures=None, tree=None, files=(),
+             second=None):
     """contrast --from a directory of `nodes`, the `screen` picture,
-    `samples` (Pic, x, y), `hovers` (box, Pic) and `files` (name, JSON):
-    (status, lines, stderr)."""
+    `samples` (Pic, x, y), `hovers` (box, Pic), `files` (name, JSON)
+    and a `second` look (nodes, Pic, then a
+    Pic for each sample): (status, lines, stderr)."""
     d = Path(tempfile.mkdtemp(dir=tmp))
     for name, o in files:
         (d / name).write_text(o if isinstance(o, str) else json.dumps(o))
+    if second:
+        (d / "second").mkdir()
+        (d / "second" / "tree.json").write_text(json.dumps(second[0]))
+        names = ["picture.png", *(f"sample-{i}.png" for i in range(1, len(second) - 1))]
+        for name, p in zip(names, second[1:]):
+            p.save(d / "second" / name)
+        (d / "second" / "pictures.json").write_text(json.dumps(
+            {"version": 1, "screen": names[0], "hovers": [],
+             "samples": [{"file": name, "x": 0, "y": 0} for name in names[1:]]}))
     (d / "tree.json").write_text(tree if tree is not None else json.dumps(nodes))
     screen.save(d / "picture.png")
     for i, (p, _, _) in enumerate(samples, 1):
