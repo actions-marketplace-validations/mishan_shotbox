@@ -70,6 +70,9 @@
   the emulator, whose Chrome WebDriver drives and which reaches the host's
   port N and nothing else; `target act` does what WebDriver can't: back,
   the keyboard, rotation, permission questions. [docs/targets.md](docs/targets.md).
+- An `android-device` target is a real phone or tablet plugged in by USB.
+  It isn't sealed; what a lease changes on it is put back at the end:
+  [docs/targets.md](docs/targets.md#a-real-phone-or-tablet).
 - `shotbox walk WALK.toml --on TARGET --out DIR` takes the same steps in
   each target's browser and makes one page of them, with a picture of each:
   works, broken or not tried. A `webdriver` target is a browser that's
