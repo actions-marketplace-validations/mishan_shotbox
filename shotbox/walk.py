@@ -589,11 +589,12 @@ def do(browser, site, step, secrets, folder, slow, glance=lambda acted: None):
         opened(browser, urljoin(site, step["go"]), within, step.get("ready"))
     if "tap" in step:
         until(within, tap)
+        acted = True
     if "type" in step:
         text = step["type"]
 
         def enter():
-            glance(False)
+            glance(acted)
             field = the_one(browser, step["into"], FIELD, scope)
             if isinstance(text, dict) and not browser.is_password(field):
                 raise Broken("a secret goes only into a password field, and this isn't one")

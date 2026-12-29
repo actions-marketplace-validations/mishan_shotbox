@@ -79,7 +79,7 @@ def replay(it, no):
     if not REPLAY["step"][0](steps):
         return
     try:
-        read_steps("replay", "http://localhost", steps)
+        read_steps("replay", "http://site.invalid", steps)
     except SessionError as e:
         return no(str(e).removeprefix("replay: "))
     for n, step in enumerate(steps, 1):
