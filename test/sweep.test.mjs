@@ -6,11 +6,13 @@
 
 /*
  * sweep(), in Playwright's Chromium, on pages answered from here. Without
- * Chromium they skip, saying so.
+ * Chromium they skip, saying so. A page answered 304 is looked at in its
+ * Firefox too, if it's installed: Chromium says 200 of one.
  */
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -18,11 +20,15 @@ import { after, before, test } from 'node:test';
 import { sealed, sweep } from '../node/index.mjs';
 
 let chromium = null, why = false;
+const engines = [];
 
 try
 {
-    ({ chromium } = await import('playwright'));
+    const { chromium: c, firefox } = await import('playwright');
+    chromium = c;
     await fs.access(chromium.executablePath());
+    engines.push(chromium);
+    await fs.access(firefox.executablePath()).then(() => engines.push(firefox), () => {});
 }
 catch (e)
 {
@@ -260,6 +266,37 @@ test('sweep: a page that can\'t be looked at is always new', { skip: why }, asyn
     const { fresh } = await run({});
     assert.deepEqual(fresh.map((f) => [f.kind, f.pages[0], f.detail]),
         [['page', 'gone', '/gone: answered 500'], ['page', 'moved', '/moved: went to /fine'], ['page', 'shut', '/shut: no menu']]);
+});
+
+test('sweep: a page answered 304 is no fault if the browser has it already, and one if not', { skip: why }, async (t) =>
+{
+    const answers = [];
+    const server = createServer((req, res) =>
+    {
+        answers.push(req.url === '/never' || req.headers['if-none-match'] === '"1"' ? 304 : 200);
+        res.writeHead(answers.at(-1), { ETag: '"1"', 'Cache-Control': 'no-cache', 'Content-Type': 'text/html' });
+        res.end(answers.at(-1) === 200 ? '<!doctype html><html lang="en"><title>t</title><p>Fine</p>' : undefined);
+    });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    t.after(() => server.close());
+
+    for (const engine of engines)
+        await t.test(engine.name(), async () =>
+        {
+            answers.length = 0;
+            const own = await engine.launch({ env: seal.env });
+            try
+            {
+                const look = async (name) => (await sweep(await own.newContext(), [{ name, url: `http://127.0.0.1:${server.address().port}/${name}` }], { widths: [390, 1280] })).faults;
+                assert.deepEqual(await look('tag'), []);
+                assert.ok(answers.includes(304), `${answers}`);
+                assert.deepEqual((await look('never')).map((f) => f.kind), ['page']);
+            }
+            finally
+            {
+                await own.close();
+            }
+        });
 });
 
 test('sweep: goes by the address asked for, and not by where it came', { skip: why }, async () =>

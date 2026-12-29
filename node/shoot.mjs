@@ -290,7 +290,7 @@ export async function shoot (context, pages, {
             }
             return { ...await within(see.evaluate((e) => e.stand())), asked };
         };
-        const draw = async ({ x, y, asked }) =>
+        const draw = async ({ x, y, top, foot, asked }) =>
         {
             let parts = [0];
             for (let n = 0; n < parts.length; n++)
@@ -310,7 +310,7 @@ export async function shoot (context, pages, {
                     await whole(hidden.flat());
                 const png = await net.during(asked, () => within(page.screenshot({ scale: 'css', caret: 'hide',
                     mask: masks.map((m) => page.locator(m.selector)), maskColor: '#888' })));
-                windows.push({ x, y, part: parts[n], png, boxes: hidden.map((all) => all.map((b) => ({ ...b, x: b.x - x, y: b.y - y }))) });
+                windows.push({ x, y, part: parts[n], top, foot, png, boxes: hidden.map((all) => all.map((b) => ({ ...b, x: b.x - x, y: b.y - y }))) });
             }
         };
 

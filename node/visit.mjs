@@ -156,10 +156,15 @@ export const load = async (tab, p, view, height, quiet = null, left = () => {}) 
     let first = answer?.request();
     while (first?.redirectedFrom())
         first = first.redirectedFrom();
-    if (answer && !answer.ok())
+    if (answer && !answer.ok() && answer.status() !== 304)
         throw new Error(`answered ${answer.status()}`);
     await settle(page);
     await quiet?.();
+    /* Firefox answers 304 for a page it has already, which itself says 200, and
+       for one it hasn't, which is empty. */
+    if (answer?.status() === 304
+        && await within(page.evaluate(() => performance.getEntriesByType('navigation')[0]?.responseStatus)) === 304)
+        throw new Error('answered 304');
     /* A sign-in page has none of the faults of the page asked for. */
     const asked = new URL(first?.url() ?? page.url()), hash = /#.*/.exec(p.url)?.[0];
     const arrived = () =>
