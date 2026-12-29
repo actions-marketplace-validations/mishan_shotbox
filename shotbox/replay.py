@@ -271,23 +271,33 @@ const shown = (e) => {
 # argument that's true, what's drawn where nobody gets to is in it too.
 TEXT = DRAWN + r"""
 const range = document.createRange(), reached = (at, r) => some(arguments[0] ? box(r) : both(at, box(r)));
-const inked = (n) => (range.selectNodeContents(n), range.getBoundingClientRect());
-/* What's between two in a row that are read as one line, or undefined. */
+/* Where its words are: a padding around them isn't. */
+const inked = (n) => {
+    const texts = document.createTreeWalker(n, NodeFilter.SHOW_TEXT), rects = [];
+    for (let t = n.nodeType === 3 ? n : texts.nextNode(); t; t = texts.nextNode()) {
+        range.selectNodeContents(t);
+        if (t.data.trim()) rects.push(...range.getClientRects());
+    }
+    const [left, top, right, bottom] = ['left', 'top', 'right', 'bottom'].map((k, i) => Math[i < 2 ? 'min' : 'max'](...rects.map((r) => r[k])));
+    return { left, top, right, bottom };
+};
+/* What's between two that are read as one line, `a` first, or undefined. */
 const between = (a, b, s) => {
-    const [p, q] = [a, b].map(inked), [left, right] = s.direction === 'rtl' ? [q, p] : [p, q], gap = right.left - left.right, em = parseFloat(s.fontSize);
-    if (Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > Math.min(p.height, q.height) / 2 && gap >= -1 && gap < em) return gap < em / 10 ? '' : ' ';
+    const [p, q] = [a, b].map(inked), gap = s.direction === 'rtl' ? p.left - q.right : q.left - p.right, em = parseFloat(s.fontSize);
+    if (Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > Math.min(p.bottom - p.top, q.bottom - q.top) / 2 && gap >= -1 && gap < em) return gap < em / 10 ? '' : ' ';
 };
 const together = (nodes, s) => {
     if (!/flex|grid/.test(s.display)) return nodes.map(read).join('');
-    let text = '', last, was = '';
+    const lines = [];
+    let last, was = '';
     for (const n of nodes) {
-        const said = read(n), one = said.trim();
+        const one = read(n).trim();
         if (!one) continue;
-        const space = last && !/\n/.test(was + one) ? between(last, n, s) : undefined;
-        text = space === undefined ? `${text}\n${said}` : text.trimEnd() + space + one;
+        const near = last && !/\n/.test(was + one), after = near ? between(last, n, s) : undefined, before = near ? between(n, last, s) : undefined;
+        lines.push(after !== undefined ? lines.pop() + after + one : before !== undefined ? one + before + lines.pop() : one);
         [last, was] = [n, one];
     }
-    return text;
+    return lines.join('\n');
 };
 const read = (n) => {
     if (n.nodeType === 3) {
@@ -302,7 +312,8 @@ const read = (n) => {
     if (n.localName === 'select' && !n.multiple && n.size < 2)
         return shown(n) && reached(place(n), n.getBoundingClientRect()) ? `\n${n.selectedOptions[0]?.label || ''}\n` : '';
     const in_ = n.shadowRoot || n, slotted = n.localName === 'slot' ? n.assignedNodes() : [];
-    const text = together([...slotted.length ? slotted : in_.childNodes], style(n));
+    const folded = n.localName === 'details' && !n.open;
+    const text = together(folded ? [...n.children].filter((c) => c.localName === 'summary').slice(0, 1) : [...slotted.length ? slotted : in_.childNodes], style(n));
     return /^(inline|contents|ruby)/.test(style(n).display) ? text : `\n${text}\n`;
 };
 return document.body ? read(document.body) : '';
@@ -360,19 +371,27 @@ def shows(is_there, look, fault, right):
             and ("no" not in look or fault(look["no"]) is False))
 
 
-def saw(browser, right, wrong, fault):
-    """The page's words, and whether it's as one of `right` says, and of `wrong`."""
+def saw(browser, right, wrong, fault, hid=None):
+    """The page's words, and whether it's as one of `right` says, and of `wrong`. `hid` gets what isn't gone, though
+    nobody sees it."""
+    hid = {} if hid is None else hid
+    hid.clear()
     try:
         text = browser.run(TEXT)
         lines = [flat(line) for line in text.split("\n")]
 
-        def is_there(at, whole, drawn=False):
+        def is_drawn(at):
             if isinstance(at, dict):
-                return browser.run(PICKED, at["css"], drawn)
-            if not drawn:
-                return says(lines, at, whole)
+                return browser.run(PICKED, at["css"], True)
             all_ = [flat(line) for line in browser.run(TEXT, True).split("\n")]
-            return says(all_, at, whole) or says([" ".join(filter(None, all_))], at, True)
+            return says(all_, at, False) or says([" ".join(filter(None, all_))], at, True)
+
+        def is_there(at, whole, drawn=False):
+            there = browser.run(PICKED, at["css"], False) if isinstance(at, dict) else says(lines, at, whole)
+            if there or not drawn or not is_drawn(at):
+                return there
+            hid["gone"] = f"{at['css'] if isinstance(at, dict) else repr(at)} isn't gone: it's out of sight, or across blocks"
+            return True
         return text, any(shows(is_there, look, fault, True) for look in right), any(shows(is_there, look, fault, False) for look in wrong)
     except Refused as e:
         if e.code not in NOT_YET:
@@ -455,27 +474,42 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
     steps, right, wrong = (named(what, word) for what in (case.steps, case.right, case.wrong))
     asked = {look.get(key) for look in right + wrong for key in ("has", "no")}
     *parts, last = [(n, part) for n, step in enumerate(steps, 1) for part in (parted(step) if n == len(steps) else [step])]
-    glances, moved, was = [], [], {}
+    glances, moved, was, hid = [], [], {}, {}
     before, *_ = faults(browser, case.checks, [], False)
     fault, unsure, seen = faults(browser, case.checks, moved)
 
-    def follow(still):
-        """What was to be still can move later than the step's own look at it."""
-        was["marks"] = browser.marks.get(still) or was.get("marks")
+    def follow(still, end=False):
+        """Where what's to be still is now, and whether it rests there. It has moved if it isn't where it was; it may
+        be gone only at the end, as a list can be drawn anew."""
         try:
-            at = browser.run(PLACES, still)
+            at = {name: where for name, *where in browser.run(PLACES, still)}
         except Refused as e:
             if e.code not in NOT_YET:
                 raise
-            return      # a page on its way to another
-        if at and at == was.get("at") and not moved:
-            moved.extend(strayed(was["marks"], {name: where for name, *where in at}))
-        was["at"] = at
+            return False      # a page on its way to another
+        rests, was["at"] = at == was.get("at"), at
+        if rests and at and not moved and (end or was["marks"].keys() <= at.keys()):
+            moved.extend(strayed(was["marks"], at))
+        return rests
+
+    def stilled(still):
+        end = time.monotonic() + within
+        while not follow(still, True):
+            if time.monotonic() > end:
+                raise Broken(f"{still} never came to rest in {within} s")
+            time.sleep(0.2)
+        if not was["at"]:
+            raise Broken(f"nothing on the page is {still} any more")
+        glance(True)
 
     def glance(acted):
-        if acted and "moved" in asked:
-            follow(last[1]["still"])
-        shown = saw(browser, right, wrong, fault if acted else before)
+        if "moved" in asked:
+            still = last[1]["still"]
+            if still in browser.marks:
+                was["marks"] = browser.marks[still]
+            if was.get("taken"):
+                follow(still)
+        shown = saw(browser, right, wrong, fault if acted else before, hid)
         if not acted:
             was.update(met=met(browser, last[1]), shape=browser.run(SHAPE))
         if not glances or glances[-1][1:] != (acted, *shown[1:]):
@@ -486,12 +520,12 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
         zero = next((at for at, acted, *_ in glances if acted), time.monotonic())
         sights = [[round((at - zero) * 1000) if acted else min(-1, round((at - zero) * 1000)), *what] for at, acted, *what in glances]
         found = [f for look in wrong if "has" in look for f in seen.get(look["has"], [])]
-        return Try(sights, acted, broke, "; ".join(dict.fromkeys(found or unsure.values())))
+        return Try(sights, acted, broke, "; ".join(dict.fromkeys(found or [*unsure.values(), *hid.values()])))
 
     def taken(part, *glance):
-        moved.extend(do(browser, site, part, secrets, folder, 0, *glance))
-        if moved and not (glance and "moved" in asked):
-            raise Broken(moved[0])
+        found = do(browser, site, part, secrets, folder, 0, *glance)
+        if found and not (glance and "moved" in asked):     # else it's looked at below, for longer
+            raise Broken(found[0])
     where = "before the first step"
     try:
         for css in {*selectors(steps + right + wrong)}:
@@ -512,9 +546,10 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
         if case.look:
             return ended(f"for a person to say: {case.look}")
         where, within = "after the last step", part.get("within", WITHIN)
+        was["taken"] = True
         settle(glance, within, within if hold is None else hold)
-        if was.get("at") == []:
-            raise Broken(f"nothing on the page is {part['still']} any more")
+        if "moved" in asked:
+            stilled(part["still"])
         # A step that only scrolls breaks if nothing moved.
         return ended("", was.get("met") is False or "scroll" in part and not ACTS & {*part} or "act" in part and browser.run(SHAPE) != was["shape"])
     except Exception as e:

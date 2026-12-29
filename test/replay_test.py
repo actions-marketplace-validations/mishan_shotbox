@@ -508,6 +508,10 @@ def glances(b):
             ("a button that does nothing, on a page with an error of its own", noise + button % "", [open_, press], (RIGHT, True), {"right": {"see": "Buy", "no": "console"}, "wrong": {"see": "Buy", "has": "console"}}),
             ("what moves a second after the step", list_ + button % "out.textContent = 'Bought'; setTimeout(() => u.style.marginTop = '60px', 1200)" + "<p id=out></p>",
              [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (WRONG, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}),
+            *((f"a list that is redrawn {when} it's bought", list_ + button % f"u.innerHTML = '<li>...</li>'; setTimeout(() => u.innerHTML = '<li>Pear</li>', 800); setTimeout(() => out.textContent = 'Bought', {ms})" + "<p id=out></p>",
+               [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (RIGHT, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}) for when, ms in (("before", 900), ("after", 0))),
+            ("a list that slides for longer than it's looked at", "<style>ul { position: relative; top: 0; transition: top 20s linear .8s }</style>" + list_ + button % "out.textContent = 'Bought'; u.style.top = '400px'" + "<p id=out></p>",
+             [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (BROKE, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}),
             ("what should be still and goes later", list_ + button % "out.textContent = 'Bought'; setTimeout(() => u.remove(), 1200)" + "<p id=out></p>",
              [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (BROKE, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}),
             ("an error below the fold of a body that scrolls", "<style>html { height: 100%; overflow: hidden } body { height: 100%; overflow: auto }</style>" + order + "<div style='height:2000px'></div><p id=out></p>",
@@ -529,16 +533,18 @@ def words(b):
     """What of a page counts as on it, in lines as it's drawn."""
     page = """<title>x</title><style>body.away { display: none }</style><body%s><h2>Step 1</h2><p>Charge <b>your</b> card</p><table><tr><td>2<td>items</table>
         <p style='display:flex;gap:4px'><span>7</span> <span>pears</span></p><p style='display:flex;gap:90px'><b>8</b><b>plums</b></p><p style='display:flex'><b>9</b><b>5 figs</b></p>
+        <ul style='display:flex'><li><a style='display:block;padding:9px'>6 limes</a></li><li><a style='display:block;padding:9px'>Total</a></li></ul>
+        <p>You have <span style='display:inline-flex'>3</span> dates</p><p style='display:flex;flex-direction:row-reverse;justify-content:flex-end;gap:4px'><b>paid</b><b>Not</b></p><details><summary>Help</summary>Folded</details>
         <p style='display:none'>Hidden</p><script>const x = 'In a script'</script>"""
     for body, there in (("", True), (" class=away", False), (" style='display:contents'", True)):
         with lent(b) as got, walk.guarded({}) as guard:
             browser = walk.Leased(got, guard)
             try:
                 browser.go("data:text/html," + urllib.parse.quote(page % body), 5)
-                found = [w for w in ("step 1", "charge your card", "1 charge", "2 items", "7 pears", "8 plums", "5 figs", "Hidden", "In a script") if replay.saw(browser, [{"see": w}], [], None)[1]]
+                found = [w for w in ("step 1", "charge your card", "1 charge", "2 items", "7 pears", "8 plums", "5 figs", "6 limes", "You have 3 dates", "not paid", "Help", "Folded", "Hidden", "In a script") if replay.saw(browser, [{"see": w}], [], None)[1]]
             finally:
                 browser.quit()
-        check(found == ["step 1", "charge your card", "7 pears"] * there, f"<body{body}> shows {found}")
+        check(found == ["step 1", "charge your card", "7 pears", "6 limes", "You have 3 dates", "not paid", "Help"] * there, f"<body{body}> shows {found}")
 
 
 def acted(b):
