@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        part: [core, input, a11y, a11y-2, record, targets, walk, taps, browser, before-after, before-after-pages, mutate]
+        part: [core, input, a11y, a11y-2, record, targets, walk, replay, taps, browser, before-after, before-after-pages, mutate]
         include:
           - {os: ubuntu-26.04, part: a11y}
           - {os: ubuntu-26.04, part: a11y-2}

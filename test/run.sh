@@ -33,7 +33,7 @@ if [ -n "${SHOTBOX_LINES-}" ]; then
 fi
 # SHOTBOX_LANES=1 runs each part, those in a browser first, in three lanes at
 # once, then those that time what's on the screen, each alone. Two walks in
-# Chrome at once lose what's typed, so targets and walk share a lane.
+# Chrome at once lose what's typed, so targets, walk and replay share a lane.
 if [ -n "${SHOTBOX_LANES-}" ]; then
   unset SHOTBOX_LANES
   logs=$(mktemp -d)
@@ -45,7 +45,7 @@ if [ -n "${SHOTBOX_LANES-}" ]; then
       echo "== $p"; cat "$logs/$p"
     done
   }
-  lane targets walk & lane taps browser & lane before-after before-after-pages mutate &
+  lane targets walk replay & lane taps browser & lane before-after before-after-pages mutate &
   wait
   lane core input a11y a11y-2 record
   failed=$(cd "$logs" && ls | sed -n 's/\.failed$//p' | tr '\n' ' ')
@@ -3768,12 +3768,14 @@ fi
 suite targets_test
 suite browser_target_test
 suite findings_test
-suite replay_test
 suite android_target_test
 suite walk_test "quick chrome"
 
 #: part walk
 suite walk_test "fails pages"
+
+#: part replay
+suite replay_test
 
 #: part mutate
 browser mutate "mutated, in a browser"
