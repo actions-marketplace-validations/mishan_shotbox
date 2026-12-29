@@ -11,7 +11,7 @@ from . import targets
 from .options import Parser
 from .page import STYLE, fresh, shell
 from .session import SessionError
-from .walk import BROKEN, FLAWED
+from .walk import BROKEN, FLAWED, is_place, read_checks, read_steps
 
 SEVERITIES = ("critical", "major", "minor")
 KINDS = {".png": rb"\x89PNG\r\n\x1a\n", ".jpg": rb"\xff\xd8\xff", ".webp": rb"RIFF.{4}WEBP"}
@@ -36,12 +36,23 @@ WORDS = (words, "words")
 ON = (some, "a list of where, one or more")
 TOP = {"title": WORDS, "date": (is_date, 'a real date, "YYYY-MM-DD"'), "summary": WORDS,
        "finding": (lambda v: isinstance(v, list), "[[finding]] tables"),
-       "checked": (lambda v: isinstance(v, list), "[[checked]] tables")}
+       "checked": (lambda v: isinstance(v, list), "[[checked]] tables"),
+       "replay": (lambda v: isinstance(v, dict), "a table")}
 FINDING = {"title": WORDS, "severity": (lambda v: v in SEVERITIES, "critical, major or minor"),
            "on": ON, "seen": WORDS, "expected": WORDS, "steps": (some, "a list of steps, one or more"),
-           "pictures": (lambda v: isinstance(v, list), "a list of { file, shows }"), "test": WORDS}
+           "pictures": (lambda v: isinstance(v, list), "a list of { file, shows }"), "test": WORDS,
+           "id": (lambda v: isinstance(v, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", v), "small letters, digits and -"),
+           "replay": (lambda v: isinstance(v, dict), "a table")}
 CHECKED = {"what": WORDS, "on": ON, "result": WORDS}
 PICTURE = {"file": WORDS, "shows": WORDS}
+# What a look can ask of the page beside what's on it: walk's checks, and its `still`.
+FAULTS = ("sideways", "cut", "covered", "console", "moved")
+PLACES = (lambda v: all(map(is_place, each(v))) and v, 'words, { css = "SELECTOR" }, or a list of them')
+FAULT = (lambda v: v in FAULTS, f"one of {', '.join(FAULTS)}")
+LOOK = {"see": PLACES, "gone": PLACES, "has": FAULT, "no": FAULT}
+LOOKS = (lambda v: v and all(isinstance(one, dict) for one in each(v)), "a look, { see = ... }, or a list of them")
+REPLAY = {"right": LOOKS, "wrong": LOOKS, "step": (lambda v: isinstance(v, list) and v, "[[finding.replay.step]] tables")}
+OF_WALKS = ("full", "only", "apart", "away", "needs")
 
 
 def shape(table, shapes, no, optional=()):
@@ -55,6 +66,32 @@ def shape(table, shapes, no, optional=()):
     for key in shapes:
         if key not in table and key not in optional:
             no(f"it needs {key}")
+
+
+def each(v):
+    return v if isinstance(v, list) else [v]
+
+
+def replay(it, no):
+    """What's wrong with the steps of a finding and what they look for."""
+    shape(it, REPLAY, no)
+    steps = it.get("step")
+    if not REPLAY["step"][0](steps):
+        return
+    try:
+        read_steps("replay", "http://site.invalid", steps)
+    except SessionError as e:
+        return no(str(e).removeprefix("replay: "))
+    for n, step in enumerate(steps, 1):
+        for key in (k for k in OF_WALKS if k in step):
+            no(f"step {n}: {key} is for walks")
+    for side in ("right", "wrong"):
+        for one in each(it.get(side)) if LOOKS[0](it.get(side)) else []:
+            shape(one, LOOK, lambda why, side=side: no(f"{side}: {why}"), ("gone", "has", "no"))
+            if one.get("has") and one.get("has") == one.get("no"):
+                no(f"{side}: has and no are the same")
+            if "moved" in (one.get("has"), one.get("no")) and "still" not in steps[-1]:
+                no(f"{side}: only what the last step holds still can have moved")
 
 
 def picture(folder, name):
@@ -82,14 +119,25 @@ def read(path):
 
     def teller(where):
         return lambda why: wrong.append(f"{path}: {where}{why}")
-    shape(report, TOP, teller(""), ("finding", "checked"))
+    shape(report, TOP, teller(""), ("finding", "checked", "replay"))
+    if isinstance(whole := report.get("replay"), dict):
+        shape(whole, {"ready": WORDS, "checks": (lambda v: isinstance(v, dict), "a table")}, teller("replay: "), ("ready", "checks"))
+        if isinstance(whole.get("checks"), dict):
+            try:
+                read_checks("replay", whole["checks"])
+            except SessionError as e:
+                teller("")(str(e))
     if not report.get("finding") and not report.get("checked"):
         teller("")("it needs a [[finding]] or a [[checked]]")
     found, checked = (v if isinstance(v, list) else []
                       for v in (report.get("finding", []), report.get("checked", [])))
     for n, finding in enumerate(found, 1):
         no = teller(f"finding {n}: ")
-        shape(finding, FINDING, no, ("pictures", "test"))
+        shape(finding, FINDING, no, ("pictures", "test", "id", "replay"))
+        if isinstance(finding, dict) and isinstance(finding.get("replay"), dict):
+            if "id" not in finding:
+                no("it needs an id, by which its replays are kept")
+            replay(finding["replay"], teller(f"finding {n}: replay: "))
         shown = finding.get("pictures") if isinstance(finding, dict) else None
         for k, pic in enumerate(shown if isinstance(shown, list) else [], 1):
             of = teller(f"finding {n}: picture {k}: ")
@@ -101,6 +149,9 @@ def read(path):
                     pictures[name], pic["file"] = data, name
                 except ValueError as e:
                     of(f"{pic['file']!r} {e}")
+    ids = [f["id"] for f in found if isinstance(f, dict) and words(f.get("id"))]
+    for name in {name for name in ids if ids.count(name) > 1}:
+        teller("")(f"two findings have the id {name}")
     for n, check in enumerate(checked, 1):
         shape(check, CHECKED, teller(f"checked {n}: "))
     if wrong:

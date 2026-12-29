@@ -29,6 +29,8 @@ result = "works"                   # or words saying what held it back
 ```
 
 It needs a title, a date, a summary and at least one finding or checked.
+A finding can have an `id` and a `replay`, steps that show it by themselves:
+[replay.md](replay.md).
 A picture is a png, jpg or webp inside the file's folder, and `shows` is its
 caption. All that's wrong is told at once.
 
