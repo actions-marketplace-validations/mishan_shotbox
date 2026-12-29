@@ -704,7 +704,7 @@ What testing found, checked for completeness and made one page:
 
 ## replay
 
-A finding's steps taken again, to prove that they show it:
+Each finding's steps taken again on a new version, to say whether it's fixed:
 [replay.md](replay.md).
 
 ## Session options

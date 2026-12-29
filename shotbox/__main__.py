@@ -29,7 +29,7 @@
     shotbox target list | found | up NAME | act | down  a clean phone's or a sealed browser, on a lease
     shotbox walk WALK.toml --on TARGET --out DIR    the same steps in each target's browser, on one page
     shotbox findings FILE.toml --out DIR            what testing found, checked and made one page
-    shotbox replay FILE.toml --prove --site URL ... do a finding's steps show it?
+    shotbox replay FILE.toml --site URL ...         fixed or still there? each finding's steps, on a new version
     shotbox mcp [--allow FILE]                      sessions for an agent, over MCP (stdio)
     shotbox doctor                                  what's here of what each command needs
     shotbox --version                               which shotbox this is

@@ -1,7 +1,8 @@
-"""A finding's steps taken again, on the version it was found on, to show that
-they find it: docs/replay.md."""
+"""A finding's steps taken again: on the version it was found on, to show that
+they find it, and on a new one, to say whether it's fixed. docs/replay.md."""
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from math import comb
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -26,6 +28,8 @@ from .walk import (LOOKS, NOT_YET, PLACES, SCRIPT, WITHIN, Broken, Leased, Secre
 from .walk import moved as strayed
 from .webdriver import LOOPBACK, Refused, Silent
 
+FIXED, STILL, UNSURE = "fixed", "still there", "couldn't tell"
+WORST = STILL, UNSURE, FIXED
 RIGHT, WRONG, NEITHER, BOTH, WAVERED, BROKE = "right", "wrong", "neither", "both", "wavered", "broke"
 WHY = {NEITHER: "neither the fault nor what was expected is on the page",
        BOTH: "both the fault and what was expected are on the page: the looks don't tell them apart",
@@ -33,9 +37,11 @@ WHY = {NEITHER: "neither the fault nor what was expected is on the page",
 NO_SIGN = "what was expected was there before the last step, and nothing shows that the step did anything"
 ADD = "Give the step a `see` of what it changes on either version"
 NOT_TRIED = "not tried there, or not to the end"
-MEANWHILE = "its steps, what they use or the target changed meanwhile"
+MEANWHILE = "its steps, what they use, its proof or the target changed meanwhile"
 SHOWN, MOST = 3, 12     # how often the fault has to show for a proof, and in how many tries
 REST_S = 1      # how long a page is to be the same before the last step
+HOLD_S = 3      # how long, at least, what's expected is watched for a fault that comes after it
+ALIKE = 3       # tries in a row that couldn't tell, for one reason, after which more wouldn't either
 WAIT_S = 10     # for another program that has the database
 ACTS = {"tap", "type", "press", "act"}
 LOOKED = {"sideways": "sideways scrolling", "cut": "words cut off", "covered": "covered controls"}
@@ -167,6 +173,46 @@ def remark(proven_by):
     if any(t.early(WRONG) for t in shown):
         return ". The fault was on the page before the last step already, as it is where that step should mend it and doesn't. If it would be there without that step, leave the step out"
     return ""
+
+
+def needed(tries):
+    """How many have to go right once the fault showed in SHOWN of so many: the
+    fewest for which, had nothing changed, all it showed in would be among the
+    first by chance 1 time in 20 or less."""
+    more = 1
+    while comb(tries, SHOWN) * 20 > comb(tries + more, SHOWN):
+        more += 1
+    return more
+
+
+def answer(proven_by, tries, seen_here):
+    """What these tries say of the finding, and why; or None while it takes more
+    of them. `seen_here`: another sitting saw the fault on this very build."""
+    good = proof(proven_by)
+    if not good or not good[0]:
+        return UNSURE, "its steps aren't proven there" + (f": {good[1]}" if good else "")
+    shown = sum(t.saw() == WRONG for t in tries)
+    if any(t.changed for t in tries):
+        return UNSURE, MEANWHILE + (", and the fault showed" if shown else "")
+    if shown:
+        return STILL, f"the fault showed in {'the only try' if len(tries) == 1 else f'{shown} of {len(tries)} tries'}"
+    signs = all(t.acted for t in proven_by if t.saw() == WRONG)
+
+    def doubt(t):
+        """Of what kind, and in words, which can differ by the time that something took."""
+        if t.saw() != RIGHT:
+            return t.broke or t.saw() + t.went()[:1], t.why()
+        return (NO_SIGN, f"{NO_SIGN}. {ADD}, and prove it again") if t.early(RIGHT) and not (t.acted and signs) else ("", "")
+    kinds, why = zip(*map(doubt, tries)) if tries else ((), ())
+    alike = len(tries) >= ALIKE and kinds[-1] and len({*kinds[-ALIKE:]}) == 1
+    if len(tries) < needed(len(proven_by)) and not alike:
+        return None
+    if any(kinds):
+        first = next(n for n, kind in enumerate(kinds) if kind)
+        return UNSURE, f"in {kinds.count(kinds[first])} of {len(tries)} tries: {why[first]}"
+    if seen_here:
+        return UNSURE, "all went right, but the fault was seen on this very build before. If that was for looks that have been mended since, give this version another --build"
+    return FIXED, f"it showed in {SHOWN} of {len(proven_by)} tries before, and in none of {len(tries)} now"
 
 
 # The page
@@ -611,6 +657,16 @@ class Kept:
         return [Try(json.loads(sights), bool(acted), broke, note, bool(changed), *more) for sights, acted, broke, note, changed, *more in self.ask(
             "SELECT sights, acted, broke, note, changed, browser, picture FROM try WHERE sitting = ? ORDER BY id", sitting)]
 
+    def proofs(self, case, target):
+        """The sittings that were to prove it there and weren't cut short, the newest first: each with its build and what it's of."""
+        return self.ask("SELECT sitting.id, build, made_of FROM sitting JOIN run ON run.id = run WHERE kind = 'prove' AND finding = ? AND target = ? AND ended IS NOT NULL ORDER BY sitting.id DESC",
+                        case.id, target)
+
+    def seen(self, case, target, build):
+        """Whether any try so far saw the fault there on this build, by whatever steps, and whatever came of it."""
+        return any(Try(json.loads(sights), broke=broke).fault_ms() is not None for sights, broke in self.ask(
+            "SELECT sights, broke FROM try JOIN sitting ON sitting.id = sitting JOIN run ON run.id = run WHERE finding = ? AND target = ? AND build = ?", case.id, target, build))
+
 
 def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -664,9 +720,13 @@ class Plan(NamedTuple):
     """How a finding is tried on a target."""
     enough: object      # of the tries so far: something, once it takes no more
     hold: float         # as settle() takes it, or None for all of `within`
+    by: int = None      # the proof's sitting that both are from
 
 
 def plan(a, kept, case, target):
+    if not a.prove:
+        sitting, by = proof_of(kept, case, target, fingerprint(case, target))
+        return Plan(functools.partial(answer, by, seen_here=kept.seen(case, target, a.build)), max([HOLD_S, *(2 * t.fault_ms() / 1000 for t in by if t.saw() == WRONG)]), sitting)
     return Plan(proof, None)      # all of `within`, as how long the fault takes to show is what this finds out
 
 
@@ -689,18 +749,46 @@ def go(a, kept, found, secrets, left, sat):
     # As ctrl-C would. A lease puts its own there, which exits.
     for number in signal.SIGTERM, signal.SIGHUP:
         signal.signal(number, signal.default_int_handler)
-    run = kept.new("run", kind="prove", site=a.site, build=a.build)
+    run = kept.new("run", kind="prove" if a.prove else "replay", site=a.site, build=a.build)
     for target in a.on:
         for case in (c for c in found if target in c.on):
-            sat[case.id, target] = sit(a, kept, run, case, target, plan(a, kept, case, target), secrets, left[target])
+            how = plan(a, kept, case, target)
+            if not how.enough([]):      # else there's nothing that a try could say
+                sat[case.id, target] = *sit(a, kept, run, case, target, how, secrets, left[target]), how.by
+
+
+def proof_of(kept, case, target, made_of):
+    """The last sitting that proved it there, on whatever build, and its tries; or the last that didn't, if none did, or if that
+    one was on the same build and nothing broke in it."""
+    others = []
+    for sitting, build, of in kept.proofs(case, target):
+        if of != made_of:
+            continue
+        tries = kept.tries(sitting)
+        if (proof(tries) or [False])[0]:
+            return next(((s, theirs) for s, on, theirs in others if on == build and all(t.clean() for t in theirs)), (sitting, tries))
+        others.append((sitting, build, tries))
+    return (others[0][0], others[0][2]) if others else (None, [])
+
+
+def since(kept, case, target, made_of):
+    """What changed since it was last proven there, or nothing if it never was."""
+    called = {"steps": "its steps or `ready`", "right": "`right`", "wrong": "`wrong`", "checks": "`checks`", "target": "the target's config"}
+    now = json.loads(made_of or "{}")
+    for sitting, build, of in kept.proofs(case, target):
+        if (proof(kept.tries(sitting)) or [False])[0]:
+            then = json.loads(of)
+            return f". They were by build {build}, and since then this changed: " + ", ".join(called.get(key, key) for key in sorted(now.keys() | then.keys()) if now.get(key) != then.get(key))
+    return ""
 
 
 def tries_of(a, kept, case, target, sat):
     """Of this command's sitting, if it tried it there to the end."""
     if (case.id, target) not in sat:
         return []
-    sitting, made_of = sat[case.id, target]
-    return kept.tries(sitting) + ([] if made_of == as_it_is(a.file, case, target) else [Try([], changed=True)])
+    sitting, made_of, by = sat[case.id, target]
+    same = made_of == as_it_is(a.file, case, target) and (a.prove or by == proof_of(kept, case, target, made_of)[0])
+    return kept.tries(sitting) + ([] if same else [Try([], changed=True)])
 
 
 def told(line):
@@ -724,13 +812,34 @@ def proven(a, kept, found, without, sat):
     return 1 if 1 in stands else 2 if 2 in stands else 0
 
 
+def answers(a, kept, found, without, sat):
+    """Say what became of each finding, the worst first, and the exit status."""
+    lines, whole = [], []
+    for case in found:
+        said = []
+        for target in case.on:
+            made_of = as_it_is(a.file, case, target)
+            by = proof_of(kept, case, target, made_of)[1]
+            what, why = answer(by, tries_of(a, kept, case, target, sat), kept.seen(case, target, a.build)) or (UNSURE, NOT_TRIED)
+            said.append((what, why + ("" if by else since(kept, case, target, made_of)), target))
+        whole.append(min((what for what, _, _ in said), key=WORST.index))
+        lines += [(what, f"{case.id}, on {target}, build {a.build}: {why}") for what, why, target in said]
+    for f in without:
+        whole.append(UNSURE)
+        lines.append((UNSURE, f"{f['title']}: it has no steps"))
+    for what, line in sorted(lines, key=lambda one: WORST.index(one[0])):
+        told(f"{what}: {line}")
+    told(f"{len(whole)} finding{'s' * (len(whole) != 1)}: " + ", ".join(f"{whole.count(what)} {what}" for what in WORST if what in whole))
+    return 1 if STILL in whole else 2 if UNSURE in whole else 0
+
+
 def run(a, secrets):
     there = urlsplit(a.site)
     if there.scheme not in ("http", "https") or not there.hostname or "@" in there.netloc or there.path.strip("/") or there.query or there.fragment:
         raise SessionError("--site is an address, http:// or https://, with no user in it, and nothing after the host and port: a step's `go` says the path")
     a.site = a.site.rstrip("/")
     if there.hostname not in LOOPBACK and not a.not_local:
-        raise SessionError(f"{there.hostname} isn't this machine. Each finding's steps are taken up to {MOST} times, and what they buy, send or delete "
+        raise SessionError(f"{there.hostname} isn't this machine. Each finding's steps are taken up to {MOST if a.prove else needed(MOST)} times, and what they buy, send or delete "
                            "there is really bought, sent or deleted each time. With --not-local that's fine")
     a.build = a.build.strip()
     if not a.build:
@@ -757,18 +866,20 @@ def run(a, secrets):
     except (SessionError, KeyboardInterrupt, SystemExit) as e:
         wrong = str(e) if isinstance(e, SessionError) else "stopped"
     notes = [safe(said, secrets) for said in [wrong, *(line for one in left.values() for line in one.get("left", []))] if said]
-    status = proven(a, kept, found, without, sat)
+    status = (proven if a.prove else answers)(a, kept, found, without, sat)
     for note in notes:
         sys.stderr.write(f"shotbox: {note}\n")
     return status or (2 if notes else 0)
 
 
 def main(argv):
-    p = Parser(prog="shotbox replay", description="Take each finding's steps again, on the version it was found on, "
-               "to show that they find it: docs/replay.md.",
-               epilog="Exits 0 if every finding is proven, 1 if one didn't show its fault, 2 if that couldn't be told.")
+    p = Parser(prog="shotbox replay", description="Take each finding's steps again on a new version, and say whether "
+               "it's fixed, still there or couldn't be told: docs/replay.md.",
+               epilog="Exits 0 if every finding is fixed, 1 if one is still there, 2 if none is and one couldn't be told. "
+               "With --prove: 0 if every finding is proven, 1 if one didn't show its fault, 2 if that couldn't be told.")
     p.add_argument("file", type=Path, metavar="FILE.toml", help="findings, as `shotbox findings` takes them, with their replays")
-    p.add_argument("--prove", action="store_true", required=True, help="this is the version they were found on")
+    p.add_argument("--prove", action="store_true",
+                   help="this is the version they were found on: see that the steps show the fault, without which nothing is said to be fixed")
     p.add_argument("--site", required=True, metavar="URL", help="where this version is")
     p.add_argument("--build", required=True, metavar="TEXT", help="what it was built from")
     p.add_argument("--on", action="append", required=True, metavar="TARGET", help="a target of the config's that findings are on (repeatable)")

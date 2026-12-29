@@ -57,7 +57,9 @@
 - A finding can carry the steps that show it, as a walk has them, and what
   to look for, right and wrong. `shotbox replay FILE.toml --prove` takes them
   on the version it was found on, until the fault has shown 3 times.
-  [docs/replay.md](docs/replay.md).
+  Without `--prove` it takes them on a new version, and says of each finding
+  whether it's fixed, still there or couldn't be told, which is also its exit
+  status. [docs/replay.md](docs/replay.md).
 
 - `key` takes X11's names for the symbols of printable ASCII, as
   `xdotool` does: `exclam`, `at`, `question`, `underscore` and the rest,
