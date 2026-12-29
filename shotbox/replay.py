@@ -39,7 +39,7 @@ WHY = {NEITHER: "neither the fault nor what was expected is on the page",
 NO_SIGN = "what was expected was there before the last step, and nothing shows that the step did anything"
 ADD = "Give the step a `see` of what it changes on either version"
 NOT_TRIED = "not tried there, or not to the end"
-MEANWHILE = "its steps, what they use or the target changed meanwhile"
+MEANWHILE = "its steps, what they use, its proof or the target changed meanwhile"
 SHOWN, MOST = 3, 12     # how often the fault has to show for a proof, and in how many tries
 REST_S = 1      # how long a page is to be the same before the last step
 HOLD_S = 3      # how long, at least, what's expected is watched for a fault that comes after it
@@ -735,14 +735,15 @@ class Plan(NamedTuple):
     """How a finding is tried on a target."""
     enough: object      # of the tries so far: something, once it takes no more
     hold: float         # as settle() takes it, or None for all of `within`
+    by: int = None      # the proof's sitting that both are from
 
 
 def plan(a, kept, case, target):
     if case.look:
         return Plan(lambda tries: tries, None)
     if not a.prove:
-        by = proof_of(kept, case, target, fingerprint(case, target))[1]
-        return Plan(functools.partial(answer, by, seen_here=kept.seen(case, target, a.build)), max([HOLD_S, *(2 * t.fault_ms() / 1000 for t in by if t.saw() == WRONG)]))
+        sitting, by = proof_of(kept, case, target, fingerprint(case, target))
+        return Plan(functools.partial(answer, by, seen_here=kept.seen(case, target, a.build)), max([HOLD_S, *(2 * t.fault_ms() / 1000 for t in by if t.saw() == WRONG)]), sitting)
     return Plan(proof, None)      # all of `within`, as how long the fault takes to show is what this finds out
 
 
@@ -770,7 +771,7 @@ def go(a, kept, found, secrets, left, sat):
         for case in (c for c in found if target in c.on):
             how = plan(a, kept, case, target)
             if not how.enough([]):      # else there's nothing that a try could say
-                sat[case.id, target] = sit(a, kept, run, case, target, how, secrets, left[target])
+                sat[case.id, target] = *sit(a, kept, run, case, target, how, secrets, left[target]), how.by
 
 
 def proof_of(kept, case, target, made_of):
@@ -802,8 +803,9 @@ def tries_of(a, kept, case, target, sat):
     """Of this command's sitting, if it tried it there to the end."""
     if (case.id, target) not in sat:
         return []
-    sitting, made_of = sat[case.id, target]
-    return kept.tries(sitting) + ([] if made_of == as_it_is(a.file, case, target) else [Try([], changed=True)])
+    sitting, made_of, by = sat[case.id, target]
+    same = made_of == as_it_is(a.file, case, target) and (a.prove or case.look or by == proof_of(kept, case, target, made_of)[0])
+    return kept.tries(sitting) + ([] if same else [Try([], changed=True)])
 
 
 def told(line):
@@ -835,7 +837,7 @@ def answers(a, kept, found, without, sat):
         for target in case.on:
             made_of = as_it_is(a.file, case, target)
             before, by = proof_of(kept, case, target, made_of)
-            (after, _), tries = sat.get((case.id, target), (None, None)), tries_of(a, kept, case, target, sat)
+            (after, *_), tries = sat.get((case.id, target), (None,)), tries_of(a, kept, case, target, sat)
             if case.look:
                 got = (UNSURE, tries[-1].why()) if tries else None
             else:
