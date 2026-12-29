@@ -787,6 +787,9 @@ const LOOKS = [
     ['no time before the watchdog', ['/df/'], 1, { dark: 'moved once' }, { how: 'ENDS = 0' }],
     ['one moves, and the program hangs', ['/d/STOP'], 1, { dark: 'fails' }],
     ['a field moves, with no edges asked for till --from', ['/e/'], 1, { field: 'moved once' }, { from: EDGES }],
+    /* As Firefox does now and then. */
+    ['a page\'s field is placed only once it\'s asked again', ['//'], 1, {}, { web: true, how: `place = (lambda place, asked: lambda at, n, *more: None
+        if n.name == "field words" and not asked and not asked.append(1) else place(at, n, *more))(a11y.place, [])` }],
 ];
 /* In a page: a text wraps anew, one is replaced by one like it, a sliver of one is
    left where it was, and a list steps by a row, a failing one where a black one was.
@@ -833,7 +836,7 @@ for (const [name, no, start, is, moves, replaced] of [
     {
         const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
         const shotbox = path.join(root, 'bin', 'shotbox');
-        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-'));
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-')), its = LOOKS.filter(([, , , , o]) => !o?.web || is.wrap);
 
         await profile(dir);
         await fs.writeFile(path.join(dir, 'app.py'), GTK3);
@@ -917,11 +920,11 @@ print(json.dumps(got))
                 ${start} >/dev/null 2>&1 &
                 "$0" wait node '^faint words$' --window 'a11y-moves.*' --timeout 60 >/dev/null
                 python3 "$1/looks.py" "$1" "$2"
-                st=$?; kill $!; exit $st`, shotbox, dir, JSON.stringify(LOOKS.map(([, at, , , o]) => [at.map((k) => k.replace('MOVES', moves)), o?.how ?? '', o?.from ? [] : EDGES]))], { encoding: 'utf8' });
+                st=$?; kill $!; exit $st`, shotbox, dir, JSON.stringify(its.map(([, at, , , o]) => [at.map((k) => k.replace('MOVES', moves)), o?.how ?? '', o?.from ? [] : EDGES]))], { encoding: 'utf8' });
 
             assert.equal(got.status, 0, got.stderr);
             const ran = JSON.parse(got.stdout);
-            for (const [i, [what, [first], looks, moved, o]] of LOOKS.entries())
+            for (const [i, [what, [first], looks, moved, o]] of its.entries())
                 await t.test(what, () =>
                 {
                     const [looked, live] = ran[i];
