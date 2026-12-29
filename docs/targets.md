@@ -1,7 +1,8 @@
 # Targets
 
 `shotbox target` lends a test a clean machine with a real browser on it.
-That is an Android phone in the emulator, with its own Chrome, or a browser of
+That is an Android phone in the emulator, with its own Chrome, a real
+[phone or tablet](#a-real-phone-or-tablet) that's plugged in, or a browser of
 this machine in a sealed session.
 
 ```sh
@@ -140,6 +141,31 @@ server has that name looked up in this machine's DNS, not by the proxy, so it ca
 send out data in names. Nor is its driver kept to the proxy, or what a page has
 another program on this machine do. Where nothing may leak, use a `browser`
 target.
+
+## A real phone or tablet
+
+```toml
+[tablet]
+kind = "android-device"
+serial = "..."                      # as `adb devices` shows it; told to nobody
+adb = "/opt/android-sdk/platform-tools/adb"
+chromedriver = "/opt/chromedriver"  # of the device's Chrome's major version
+```
+
+Turn on USB debugging, plug it in and allow this machine on its screen.
+`list` says what's missing if it isn't ready. A PIN or pattern has to be
+unlocked by hand. A OnePlus, Oppo or Realme also needs "Disable permission
+monitoring" turned on in Developer options, and then a restart.
+
+**Nothing of it is sealed.** It's on its own network, `--internet` changes
+nothing, `--proxy` is refused, and this machine's other users can reach its adb
+and chromedriver. Use a device kept for tests, with no personal account on it:
+Chrome's data isn't cleared, so cookies stay from one lease to the next.
+
+When a lease ends, however it does, what it changed is put back: rotation,
+text size, theme, the keyboard's and stay-awake settings, and the ports. If the
+device is unplugged by then, `down` says so and its next lease does it. Two
+small files stay in its `/data/local/tmp`.
 
 ## From Python
 

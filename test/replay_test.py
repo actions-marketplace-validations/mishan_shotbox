@@ -664,7 +664,7 @@ def nothing_broken_is_fixed(b, name, n):
                 got = b.replay(file, b.new, build="new")
             say = b.said.splitlines()[0]
             check(got in (1, 2) and not say.startswith("fixed") and "fixed" not in b.said.splitlines()[-1] and why in say
-                  and any(w in b.said + b.err for w in (": step ", "after the last step: ", "neither", "both", "before the last step", "stopped", "showed in the only try", "then what was")), f"{name}, {what}: {got} {say}")
+                  and any(w in b.said + b.err for w in (": step ", "after the last step: ", "neither", "both", "before the last step", "stopped", "showed in the only try", "then what was")), f"{name}, {what}: {got} {say} {b.err}")
         break_it(b, name, n, never)
         for sample, what, why, others in (
                 ("sound", "right before the last step", "there before the last step", {"/sound": SOUND.replace("Sound on</p>", "Sound on, Sound off</p>").replace("KEY", "Sound off")}),
