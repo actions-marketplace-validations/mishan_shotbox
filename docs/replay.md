@@ -210,7 +210,7 @@ Of a finding on a target, the first of these that's so:
 | | |
 | --- | --- |
 | its steps aren't proven there | couldn't tell |
-| they, what they use or the target changed meanwhile | couldn't tell |
+| they, what they use, the target or their proof changed meanwhile | couldn't tell |
 | the fault showed in a try | **still there** |
 | in a try a step broke, or the page was neither right nor wrong, or both, or first wrong and then right | couldn't tell |
 | `right` was on the page before the last step, and nothing shows, now and in the proof, that the step did anything | couldn't tell |

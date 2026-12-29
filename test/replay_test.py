@@ -870,6 +870,27 @@ def kept(b):
     check(b.tries(file) == before, "with nothing written")
 
 
+def proven_meanwhile(b):
+    """Tries were watched for as long as the proof they began with asks, not one that comes amid them."""
+    file, late, count = b.write("sound"), Try([[0, False, False], [4000, False, True]]), itertools.count(1)
+
+    def take(*_):
+        if next(count) == 2:
+            with mock.patch.object(replay, "take", lambda *_: (late, None)):
+                again.append(b.replay(file, b.old, "--prove", build="older"))
+        return R, None
+    again = []
+    with mock.patch.object(replay, "leased", functools.partial(lent, b)):
+        with mock.patch.object(replay, "take", lambda *_: (W, None)):
+            b.replay(file, b.old, "--prove")
+        with mock.patch.object(replay, "take", take):
+            got = b.replay(file, b.new, build="new")
+        check(again == [0] and got == 2 and said_of(b) == ["couldn't tell: sound"] and "changed meanwhile" in b.said, f"proven again amid a replay's tries: {again} {got} {b.said}{b.err}")
+        with mock.patch.object(replay, "take", lambda *_: (R, None)):
+            got = b.replay(file, b.new, build="new")
+        check(got == 0, f"and one that begins with that proof can say fixed {got} {b.said}{b.err}")
+
+
 def killed(b):
     file = b.write("sound", "loud")
     for how, ends in ((signal.SIGKILL, -9), (signal.SIGTERM, 2), (signal.SIGHUP, 2)):
@@ -910,7 +931,7 @@ def told(b):
     check(got == 2 and "odd" in b.err and not b.said, f"whatever else goes wrong says nothing of the findings {got} {b.said}{b.err}")
 
 
-GROUPS = {f.__name__: f for f in (looks_and_proof, timelines, rule, refused, made_of, orders, how_many, glances, words, seen, acted, mended_or_not, proves, fixed_is_fixed, kept, killed, told)} | {
+GROUPS = {f.__name__: f for f in (looks_and_proof, timelines, rule, refused, made_of, orders, how_many, glances, words, seen, acted, mended_or_not, proves, fixed_is_fixed, kept, proven_meanwhile, killed, told)} | {
     f"broken_{name}_{n}": functools.partial(nothing_broken_is_fixed, name=name, n=n) for name, s in SAMPLES.items() for n, _ in enumerate(s["step"], 1)}
 SIDE_BY_SIDE = 6
 
