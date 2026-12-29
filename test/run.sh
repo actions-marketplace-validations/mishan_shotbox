@@ -24,9 +24,9 @@ if [ -n "${SHOTBOX_LINES-}" ]; then
   echo "$l" | grep -qx '[0-9][0-9]*-[0-9][0-9]*' && [ "${l%-*}" -le "${l#*-}" ] \
     || { echo "SHOTBOX_LINES is FROM-TO, not $l" >&2; exit 2; }
   # A range with no test in it would pass, as one mistyped would: a test
-  # is an ok or fail, or a browser() run, past the setup that defines them.
+  # is an ok or fail, or a browser() or suite() run, past the setup that defines them.
   awk -v a="${l%-*}" -v b="${l#*-}" '/^#: part / { parted = 1 }
-    parted && NR >= a + 0 && NR <= b + 0 && /(^|[ ;&|{(])(ok|fail|browser) [a-z"]/ { t = 1 }
+    parted && NR >= a + 0 && NR <= b + 0 && /(^|[ ;&|{(])(ok|fail|browser|suite) [a-z"]/ { t = 1 }
     END { exit !t }' "$0" || { echo "SHOTBOX_LINES: no test in lines $l" >&2; exit 2; }
   exec sh -c "$(awk -v a="${l%-*}" -v b="${l#*-}" '/^#: part / { parted = 1 }
     /^#: end$/ { ended = 1 } !parted || ended || NR >= a + 0 && NR <= b + 0' "$0")" "$0"
@@ -69,7 +69,7 @@ keep() {
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); keep "$1"; }
 # A Python test file, NAME, with what it's to be given: it counts its own.
 suite() {
-  set +e; python3 "$here/$1.py" $2 > "$tmp/$1.log" 2>&1; st=$?; set -e
+  set +e; python3 "$here/$1.py" ${2-} > "$tmp/$1.log" 2>&1; st=$?; set -e
   cat "$tmp/$1.log"
   fails=$((fails + $(grep -c '^FAIL' "$tmp/$1.log" || true)))
   [ $st = 0 ] || grep -q "^FAIL" "$tmp/$1.log" || fail "$1.py: status $st"
