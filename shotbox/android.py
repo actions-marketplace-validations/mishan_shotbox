@@ -58,6 +58,8 @@ class Android:
                "screenshot")
     sealed = True
 
+    capabilities, tap = CAPABILITIES, "540 1200"
+
     def __init__(self, conf):
         self.relays = []
         self.sdk, self.driver = (Path(conf[k]).resolve() for k in ("sdk", "chromedriver"))
@@ -236,13 +238,13 @@ class Android:
                 raise SessionError(f"chromedriver: {json.load(e)['value']['message']}") from None
         until(lambda: ask("GET", "/status")["ready"], "chromedriver", 20)
         s = "/session/" + ask("POST", "/session", {"capabilities": {
-            "alwaysMatch": CAPABILITIES}})["sessionId"]
+            "alwaysMatch": self.capabilities}})["sessionId"]
         try:
             ask("POST", s + "/url", {"url": "data:text/html,<body style='height:100vh' "
                                             "onclick='document.title=\"pressed\"'>"})
 
             def pressed():
-                self.shell(lease, "input tap 540 1200")
+                self.shell(lease, f"input tap {self.tap}")
                 return ask("GET", s + "/title") == "pressed"
             until(pressed, "a press to reach a page", 60)
         finally:
@@ -262,7 +264,7 @@ class Android:
         elif action == "rotate":
             wide = one_of(args, "portrait", "landscape") == "landscape"
             sh("settings put system accelerometer_rotation 0; "
-               f"settings put system user_rotation {int(wide)}")
+               f"settings put system user_rotation {int(wide != self.natural_wide(lease))}")
         elif action == "theme":
             sh(f"cmd uimode night {'yes' if one_of(args, 'dark', 'light') == 'dark' else 'no'}")
         elif action == "permission":
@@ -271,6 +273,9 @@ class Android:
             if len(args) != 1:
                 raise SessionError("say what file to write")
             Path(args[0]).write_bytes(self.adb(lease, "exec-out", "screencap", "-p"))
+
+    def natural_wide(self, lease):
+        return False    # prepare() makes it a phone
 
     def answer(self, sh, button):
         def press():

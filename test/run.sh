@@ -3768,6 +3768,7 @@ fi
 suite targets_test
 suite browser_target_test
 suite findings_test
+suite device_test
 suite android_target_test
 suite walk_test "quick chrome"
 
