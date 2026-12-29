@@ -1,29 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — 2026-12-29
+
+Web pages: what's wrong with a page's layout, what a press or a tap really
+does, what a change did to every screen, and the same steps walked in many
+browsers, a clean Android phone's among them. What testing found becomes one
+page, and `replay` says whether each finding is fixed. `check` says in one
+report what's wrong with a program's window.
 
 ### Changes to check when upgrading
-
-- Chrome's and Edge's drivers on this machine have to be on a port that
-  browsers don't let a page ask, so that a web page can't use them. A
-  `webdriver` or `command` target with one on another port is refused:
-  [targets.md](docs/targets.md) names the ports. The Android target picks
-  one by itself. Use a current geckodriver.
-
-- An Android target's phone has 2 GB and 3 cores by default, not 4 GB
-  and 4, and needs 4 GB free, not 6: it passes the same walkthroughs.
-  Its screen is 720x1600 at 280 dpi, the same 411 dp wide as before,
-  so its screenshots are smaller. `ram_mb` is now what the phone gets:
-  the emulator raised anything less than 4096 to 4096 for some images.
-  The first `target up` makes its snapshot again.
-
-- A tree saved by `a11y contrast --save` before this release leaves out
-  every read-only text view outside a web page when measured again with
-  `--from`: it doesn't say whether anything's in it. Save it again.
-
-- `layout` and `sweep` look for one kind more, `faint`, so a sweep can find
-  faults its `known` file doesn't have. Fix them, `ignore` them, or save it
-  again.
 
 - A lint or contrast line on an editable field in a web page no longer
   ends with what's typed in it, only its field's name, if it has one:
@@ -51,7 +36,6 @@
 - `layout` and `sweep` find an icon button's icon, or the edge of a field,
   check box or switch, with less than 3:1 contrast (WCAG 1.4.11): kind
   `faint` ([node.md](docs/node.md#layout)).
-
 - `shotbox findings FILE.toml --out DIR` checks what testing found and
   makes one page of it; `--draft` starts the file from a walk's results.
 - A finding can carry the steps that show it, as a walk has them, and what
@@ -61,7 +45,6 @@
   whether it's fixed, still there or couldn't be told, which is also its exit
   status; `--out DIR` makes a page of them with a picture from before and one
   from now. [docs/replay.md](docs/replay.md).
-
 - `key` takes X11's names for the symbols of printable ASCII, as
   `xdotool` does: `exclam`, `at`, `question`, `underscore` and the rest,
   which need no quoting in a shell (#421).
@@ -87,7 +70,6 @@
   and `--join` makes one page of walks taken on several machines.
 - A target of the kind `command` is started and worked by a program of yours.
   A walk touches and types on it by its own actions.
-
 - `shotbox-flows FLOW.yaml --shots DIR --check` and `checkFlow()` in the
   Node package check a flow file, a feature's screens and the ways between
   them, against their pictures: a screen nothing leads to or without its
@@ -165,12 +147,12 @@
 
 ### Fixed
 
-- `sweep` and `shoot` called a page a fault in Firefox when the server
-  answered 304, not modified, for one it had already (#441).
 - `check` and `a11y tabwalk` stopped at the toolbar in Playwright's Firefox,
   which marks two nodes focused as Tab goes into the page (#442).
-- `a11y contrast` said text wasn't seen if it moved just before its picture.
-  It looks once more then, and says so if it still can't tell (#443).
+- `a11y contrast` said text wasn't seen if it moved just before its picture,
+  or measured what had come to be drawn in its place, a list's next row, say.
+  It looks once more at whatever moved, about 3 s more on a page where
+  something always moves, and says so if it still can't tell (#443, #453).
 - `a11y lint` missed pictures with no `alt` in a web page: Chromium names
   the main one itself (`To get missing image descriptions, open the context
   menu.`). In Firefox it could miss any node with no name: Firefox says
@@ -197,7 +179,6 @@
 - `a11y tabwalk --window RE` fails, naming the modal window, where RE's
   window is behind one of its program's, rather than walk the keys the
   modal one has. A walk cut short by `--max` says to raise it.
-
 - `drag` does a drag and drop in GTK 4, and in GTK 3 on Wayland, where
   nothing was dropped: it takes a third of a second now, not a few
   milliseconds, which the program saw as one move.
