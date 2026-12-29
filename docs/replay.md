@@ -211,7 +211,7 @@ Of a finding on a target, the first of these that's so:
 | in a try a step broke, or the page was neither right nor wrong, or both, or first wrong and then right | couldn't tell |
 | `right` was on the page before the last step, and nothing shows, now and in the proof, that the step did anything | couldn't tell |
 | fewer tries went right than it takes | couldn't tell |
-| the fault was once seen on this build, in whatever try | couldn't tell |
+| the fault was once seen on this build, in whatever try that wasn't stopped | couldn't tell |
 | all went right | **fixed** |
 
 So a page that didn't load, a button that was renamed or a run that was stopped
@@ -220,6 +220,9 @@ that's the one that runs, only you know.
 
 `right` has to stay for 3 s, or for twice as long as the fault took to show in
 the proof if that's longer. **A fault that comes later than that is missed.**
+And if the page itself comes to show `right` more than a second after it was at
+rest, a button that does nothing looks mended: have `ready` wait for that, or
+give the last step a `see` of its own.
 
 If a fault now comes at an earlier step, that step may break, and then it isn't
 known what became of the last: look at what the line says.
