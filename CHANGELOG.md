@@ -109,6 +109,9 @@ report what's wrong with a program's window.
   or measured what had come to be drawn in its place, a list's next row, say.
   It looks once more at whatever moved, about 3 s more on a page where
   something always moves, and says so if it still can't tell (#443, #453).
+- `a11y contrast --edges` could leave out an empty field in a web page in
+  Firefox, which may not say where it is the first time it's asked, and said
+  nothing of it. It asks again now, as it did for text.
 - `a11y lint` missed pictures with no `alt` in a web page: Chromium names
   the main one itself (`To get missing image descriptions, open the context
   menu.`). In Firefox it could miss any node with no name: Firefox says
