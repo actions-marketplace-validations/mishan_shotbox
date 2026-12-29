@@ -21,6 +21,10 @@
   every read-only text view outside a web page when measured again with
   `--from`: it doesn't say whether anything's in it. Save it again.
 
+- `layout` and `sweep` look for one kind more, `faint`, so a sweep can find
+  faults its `known` file doesn't have. Fix them, `ignore` them, or save it
+  again.
+
 - A lint or contrast line on an editable field in a web page no longer
   ends with what's typed in it, only its field's name, if it has one:
   what's typed can be anything.
@@ -33,6 +37,20 @@
   `small.slice`, not `shotbox-NAME-programs.slice`.
 
 ### Added
+
+- A target of the kind `browser` is one of this machine's, in a sealed session
+  that reaches only the ports it's lent; `target found` prints those that can
+  be driven, and `target --config FILE` takes the targets from another file.
+- `shotbox.lent()` lends a script a target's browser, and `target list --json`
+  is for programs.
+- `target up --proxy N` has a target's browser go by a proxy of yours, or fails.
+- `walk` takes `--config`, `--port`, `--proxy`; `--lacks`, by which a step with
+  `needs` isn't tried where they're lacking; and `--findings`, for its
+  page: a critical or major one makes it exit 1.
+- A broken step whose driver gives its reason on a second line tells that too.
+- `layout` and `sweep` find an icon button's icon, or the edge of a field,
+  check box or switch, with less than 3:1 contrast (WCAG 1.4.11): kind
+  `faint` ([node.md](docs/node.md#layout)).
 
 - `shotbox findings FILE.toml --out DIR` checks what testing found and
   makes one page of it; `--draft` starts the file from a walk's results.
@@ -140,6 +158,10 @@
 
 ### Fixed
 
+- `sweep` and `shoot` called a page a fault in Firefox when the server
+  answered 304, not modified, for one it had already (#441).
+- `check` and `a11y tabwalk` stopped at the toolbar in Playwright's Firefox,
+  which marks two nodes focused as Tab goes into the page (#442).
 - `a11y lint` missed pictures with no `alt` in a web page: Chromium names
   the main one itself (`To get missing image descriptions, open the context
   menu.`). In Firefox it could miss any node with no name: Firefox says

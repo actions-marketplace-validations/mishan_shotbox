@@ -25,7 +25,7 @@ import { measure } from './layout-page.mjs';
 const axeCore = () => import('axe-core').then((m) => m.default, () => null);
 
 export const KINDS = ['cut', 'covered', 'outside', 'overlap', 'small', 'broken',
-                      'squeezed', 'spilled', 'contrast'];
+                      'squeezed', 'spilled', 'contrast', 'faint'];
 
 /* axe-core's findings by the page's own elements, for measure() to name. A
    ratio under the limit that axe isn't sure matters is unsure here too. */

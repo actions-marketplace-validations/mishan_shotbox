@@ -15,6 +15,7 @@ from itertools import chain
 from pathlib import Path
 
 from .session import SessionError, own_network
+from .targets import no_nft
 
 SERIAL = "emulator-5554"    # in a network of the lease's own, so always free
 CHROME = "com.android.chrome"
@@ -55,6 +56,7 @@ def one_of(args, *words):
 class Android:
     actions = ("back", "home", "keyboard", "text-size", "rotate", "theme", "permission",
                "screenshot")
+    sealed = True
 
     capabilities, tap = CAPABILITIES, "540 1200"
 
@@ -72,8 +74,8 @@ class Android:
                      self.sdk / "system-images" / self.image / "system.img"):
             if not path.exists():
                 return f"there's no {path}"
-        if not shutil.which("nft", path=f"{os.environ['PATH']}:/usr/sbin"):
-            return "there's no nft: install nftables"
+        if why := no_nft():
+            return why
         if not os.access("/dev/kvm", os.R_OK | os.W_OK):
             return "/dev/kvm isn't there, or isn't yours to use"
 
@@ -185,6 +187,8 @@ class Android:
         return proc
 
     def start(self, lease):
+        if lease.asked["internet"] and lease.asked["proxy"]:
+            raise SessionError("--internet is a proxy of its own: a phone has one of the two")
         made = json.dumps([PREPARED, self.image, self.ram_mb, self.cores])
         url = f"http://127.0.0.1:{lease.expose(DRIVER)}"
         if not lease.base_is(made):
@@ -205,6 +209,8 @@ class Android:
         self.set_clock(lease)
         for port in lease.asked["ports"]:
             self.adb(lease, "reverse", f"tcp:{port}", f"tcp:{lease.forward(port)}")
+        if port := lease.asked["proxy"]:
+            self.shell(lease, f"settings put global http_proxy localhost:{port}")
         if lease.asked["internet"]:
             from .targets import web
             port = self.adb(lease, "reverse", "tcp:0", f"tcp:{lease.let_in(web)}").decode()

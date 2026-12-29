@@ -466,7 +466,15 @@ lack the keyboard (`shotbox focus` gives it). It stops:
   nothing else on screen is sensitive and focusable, but for containers,
   it's a cycle of one, exit 0; otherwise a trap, exit 1. A window whose
   only other focusable nodes are ones Tab can't reach (a header bar's
-  buttons, say) counts as a trap too;
+  buttons, say) counts as a trap too. A browser's controls and its page
+  each have a focus, and Playwright's Firefox can leave both marked
+  as Tab goes into the page, the keys still going to its toolbar, or as
+  it goes into an iframe: the walk then gives the other one the focus
+  (`grab_focus`), and presses once more if both stay marked in an iframe,
+  so an iframe that is a stop itself, as it scrolls, isn't listed. Start
+  in the page there: from its address bar, once a script has put the
+  focus on the page's first control, it marks nothing in the page, and
+  the walk is stuck;
 - when a press leaves no node with the focus, exit 1;
 - after `--max` presses, exit 1.
 

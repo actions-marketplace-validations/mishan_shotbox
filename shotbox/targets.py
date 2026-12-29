@@ -9,6 +9,7 @@ What a kind of target needs is its adapter's, a class made with the target's
 config, with:
   actions     the names `act` takes
   memory_gb   what it needs free
+  sealed      if it has one, whether its browser reaches only what it's lent
   lacks()     why it can't start here, or None
   start(l)    start it, given a Lease, and return, once a press works, what
               `up` prints: at least webdriver (a port in the lease's
@@ -16,11 +17,13 @@ config, with:
   act(l, info, action, args)   do one, given what start returned
   restore(lease)   if it has one: undo what the lease of that id changed,
               once its unit runs nothing. It's called for what's in `devices`
+  stop()      if it has one, ends in order what the unit's end would cut off
 """
 
 import argparse
 import ctypes
 import importlib
+import io
 import ipaddress
 import json
 import os
@@ -36,15 +39,18 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager, redirect_stdout, suppress
 from pathlib import Path
 
+from . import kept
 from .options import Parser
 from .session import SessionError, in_network, own_network
 from .webdriver import UNASKED
 
 KINDS = {"android": "shotbox.android:Android", "android-device": "shotbox.device:Device",
-         "command": "shotbox.command:Command", "webdriver": "shotbox.webdriver:Running"}
+         "browser": "shotbox.browser:Local", "command": "shotbox.command:Command",
+         "webdriver": "shotbox.webdriver:Running"}
+STOP_S = 20     # for a kind that ends in order
 UNSUPPORTED = 77    # what automake's tests, and others since, exit with to be skipped
 
 
@@ -92,8 +98,19 @@ def toml(path):
         raise SessionError(f"{path}: {e}") from None
 
 
-def config():
-    return toml(home("CONFIG", ".config") / "targets.toml")
+def config(file=None):
+    """The user's targets; or a file's own, and those of the user's that its `use` names."""
+    path = home("CONFIG", ".config") / "targets.toml"
+    if not file:
+        return toml(path)
+    here = toml(file)
+    use = here.pop("use", [])
+    if not isinstance(use, list) or not all(isinstance(n, str) for n in use):
+        raise SessionError(f"{file}: use is a list of targets' names")
+    theirs = toml(path) if use else {}
+    if lost := [n for n in use if n not in theirs]:
+        raise SessionError(f"{file}: use: {path} has no {', '.join(lost)}")
+    return {n: theirs[n] for n in use} | here
 
 
 def adapter(name, conf):
@@ -229,16 +246,16 @@ class Lease:
                      pass_fds=(theirs.fileno(),))
             return socket.socket(fileno=socket.recv_fds(ours, 1, 1)[1][0])
 
-    def let_in(self, upstream):
+    def let_in(self, upstream, port=0):
         """A port in the lease's network whose connections go where
         `upstream`, given each, connects to outside it."""
-        listener = self.listen()
+        listener = self.listen(port)
         threading.Thread(target=relay, args=(listener, upstream), daemon=True).start()
         return listener.getsockname()[1]
 
-    def forward(self, port):
-        """A port in the lease's network that is the host's `port`."""
-        return self.let_in(lambda _: socket.create_connection(("localhost", port), 10))
+    def forward(self, port, inside=0):
+        """A port in the lease's network, any or `inside`, that is the host's `port`."""
+        return self.let_in(lambda _: socket.create_connection(("localhost", port), 10), inside)
 
     def expose(self, port):
         """A port of the host's that is a driver's `port` in the lease's network."""
@@ -256,9 +273,9 @@ class Lease:
                                      str(listener.fileno()), str(port), str(uid)],
                                     stdin=subprocess.DEVNULL, pass_fds=(listener.fileno(),))
 
-    def guard(self, net):
-        """Let nothing but our relays connect to what listens in `net`."""
-        subprocess.run([sys.executable, "-m", "shotbox.targets", "guard", str(net)],
+    def guard(self, net, *ports):
+        """Let nothing but our relays connect to what listens in `net`, or on these ports of it."""
+        subprocess.run([sys.executable, "-m", "shotbox.targets", "guard", str(net), *map(str, ports)],
                        stdin=subprocess.DEVNULL, check=True)
 
 
@@ -281,7 +298,14 @@ def join(pid):
 MARK = 1    # on our relays' sockets
 
 
-def guard():
+def no_nft():
+    if not shutil.which("nft", path=f"{os.environ['PATH']}:/usr/sbin"):
+        return "there's no nft: install nftables"
+
+
+def guard(ports):
+    to = f"tcp dport {{ {', '.join(ports)} }}" if ports else ""
+    udp = "" if ports else f"meta mark != {MARK} meta l4proto udp drop"
     nft = ctypes.CDLL("libnftables.so.1")
     nft.nft_ctx_new.restype = ctypes.c_void_p
     # Only what opens a connection: those made before stay.
@@ -289,8 +313,8 @@ def guard():
         table inet shotbox {{
             chain out {{
                 type filter hook output priority 0;
-                meta mark != {MARK} tcp flags & (syn | ack) == syn reject with tcp reset
-                meta mark != {MARK} meta l4proto udp drop
+                meta mark != {MARK} {to} tcp flags & (syn | ack) == syn reject with tcp reset
+                {udp}
             }}
         }}
         """.encode())
@@ -405,14 +429,20 @@ def public(host, port):
     look like anyone's."""
     if port not in (80, 443):
         raise OSError(f"{port} isn't a port of the web's")
+    # Connected to by the address that was checked: a second lookup may differ.
+    ip = socket.getaddrinfo(host, port, socket.AF_INET)[0][4][0]
+    if not on_the_internet(ip):
+        raise OSError(f"{host} is {ip}, which isn't on the internet")
+    return socket.create_connection((ip, port), 20)
+
+
+def on_the_internet(address):
+    """Whether an address is, and isn't this machine's nor of a network it's on."""
     out = subprocess.run(["ip", "-4", "-j", "addr"], capture_output=True, check=True).stdout
     near = [ipaddress.ip_network(f"{a['local']}/{a['prefixlen']}", strict=False)
             for link in json.loads(out) for a in link["addr_info"]]
-    # Connected to by the address that was checked: a second lookup may differ.
-    ip = ipaddress.ip_address(socket.getaddrinfo(host, port, socket.AF_INET)[0][4][0])
-    if not ip.is_global or ip.is_multicast or any(ip in n for n in near):
-        raise OSError(f"{host} is {ip}, which isn't on the internet")
-    return socket.create_connection((str(ip), port), 20)
+    ip = ipaddress.ip_address(address)
+    return ip.is_global and not ip.is_multicast and not any(ip in n for n in near)
 
 
 def web(conn):
@@ -433,6 +463,14 @@ def web(conn):
     # The connection's next may be for another host.
     there.sendall(alone(verb, path or b"/", version, lines, body))
     return there
+
+
+def forget_ended():
+    """The scratch folders of keepers that were killed, which had no time to."""
+    for folder, made in kept.stale():
+        words = (made or {}).get("command", [])
+        if len(words) > 1 and words[1] == "keep" and Path(words[0]).name == "targets.py":
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def keep(lease):
@@ -460,34 +498,75 @@ def keep(lease):
                 row = db.execute("SELECT asked FROM leases WHERE id = ?", (lease,)).fetchone()
             if row and "up" not in json.loads(row["asked"]):
                 select.select([needs["owner"]] if "owner" in needs else [], [], [])
-        os._exit(0)
+        if not stop:
+            os._exit(0)
+        os.kill(os.getpid(), signal.SIGTERM)    # the main thread's to do
+        time.sleep(STOP_S)      # and ours, if it can't
+        os._exit(1)
+    kind = adapter(row["target"], asked["config"])
+    stop = getattr(kind, "stop", None)
+    if stop:
+        def finish_up(*_):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)   # a second would cut it off
+            sys.exit("SIGTERM ended it as it started")
+        signal.signal(signal.SIGTERM, finish_up)
+        forget_ended()
     threading.Thread(target=watch, daemon=True).start()
     try:
         _, net = own_network()
         db.execute("UPDATE leases SET net = ? WHERE id = ?", (net, lease))
         row = db.execute("SELECT * FROM leases WHERE id = ?", (lease,)).fetchone()
-        info = adapter(row["target"], asked["config"]).start(Lease(row))
+        info = kind.start(Lease(row))
         db.execute("UPDATE leases SET info = ? WHERE id = ?", (json.dumps(info), lease))
-    except Exception as e:
-        db.execute("UPDATE leases SET error = ? WHERE id = ?", (str(e) or repr(e), lease))
+        # Not one long wait: a signal that comes just as it begins doesn't end it.
+        while True:
+            time.sleep(1)
+    except (Exception, SystemExit) as e:
+        db.execute("UPDATE leases SET error = ? WHERE id = ? AND info IS NULL", (str(e) or repr(e), lease))
         raise
-    threading.Event().wait()
+    finally:
+        if stop:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)   # `up` ends the unit once it's told of an error
+            stop()
 
 
+@contextmanager
+def signals_fail():
+    """A signal that would end us raises meanwhile, so that a lease nobody has
+    been told of ends as by any failure. Only the main thread can set that, and
+    a script's own handlers are back afterwards."""
+    was = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                was[sig] = signal.signal(sig, lambda n, _: sys.exit(128 + n))
+        yield
+    finally:
+        for sig, handler in was.items():
+            signal.signal(sig, handler or signal.SIG_DFL)   # None is one that Python didn't set
+
+
+def kind_of(conf):
+    return conf.get("kind") if isinstance(conf, dict) else None
+
+
+def by_its_word(name, conf, proxy):
+    """What isn't known of a target that's to go by a proxy, as notes."""
+    return [f"That {name}'s browser goes by the proxy is its program's word: Chrome can still send WebRTC past one."] if proxy and kind_of(conf) == "command" else []
+
+
+@signals_fail()
 def up(a):
-    conf = config().get(a.name)
+    conf = config(a.config).get(a.name)
     if conf is None:
         raise SessionError(f"no target {a.name} in the config")
     kind = adapter(a.name, conf)
-    asked = {"config": conf, "ports": a.port, "internet": a.internet,
+    asked = {"config": conf, "ports": [*dict.fromkeys([*a.port, *([a.proxy] if a.proxy else [])])], "internet": a.internet, "proxy": a.proxy,
              "up": [os.getpid(), born(os.getpid())]}
     if a.owner:
         asked["owner"] = [a.owner, born(a.owner)]
         if asked["owner"][1] is None:
             raise SessionError(f"there's no process {a.owner} to hold the lease")
-    # As a failure would, end a lease nobody has been told of.
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, lambda n, _: sys.exit(128 + n))
     lease = secrets.token_hex(4)
     state = home("STATE", ".local/state") / "targets"
     log = state / f"{a.name}.log"
@@ -505,7 +584,8 @@ def up(a):
         raise
     env = {"PYTHONPATH": ":".join([str(Path(__file__).resolve().parent.parent),
                                    *filter(None, sys.path)]), "PATH": os.environ["PATH"],
-           "XDG_STATE_HOME": str(state.parent.parent)}
+           "XDG_STATE_HOME": str(state.parent.parent),
+           **{k: os.environ[k] for k in ("TMPDIR",) if k in os.environ}}
     restore = [f"--property=ExecStopPost=-{sys.executable} -m shotbox.targets restore {lease}"
                ] if hasattr(kind, "restore") else []
     try:
@@ -516,7 +596,8 @@ def up(a):
             ["systemd-run", "--user", "--quiet", "--collect", "--service-type=exec",
              f"--unit={unit(lease)}", f"--property=RuntimeMaxSec={a.seconds}",
              # Nothing it leaves is kept, so nothing gets to save it.
-             "--property=KillSignal=SIGKILL", f"--property=StandardOutput=append:{log}",
+             *(["--property=KillMode=mixed", f"--property=TimeoutStopSec={STOP_S}"] if hasattr(kind, "stop")
+               else ["--property=KillSignal=SIGKILL"]), f"--property=StandardOutput=append:{log}",
              "--property=StandardError=inherit", *restore,
              f'--property=ExecStopPost=/bin/rm -rf -- "{state / lease}"',
              *[f"--setenv={k}={v}" for k, v in env.items()],
@@ -536,14 +617,30 @@ def up(a):
                 break
             time.sleep(0.2)
         info = json.loads(row["info"])
-        print(json.dumps({"lease": lease, "target": a.name, **info, "ports": a.port,
+        print(json.dumps({"lease": lease, "target": a.name, **info, "ports": [*dict.fromkeys(a.port)],
                           "actions": sorted(kind.actions)}), flush=True)
+        for note in by_its_word(a.name, conf, a.proxy):
+            print(note, file=sys.stderr)
         del asked["up"]
         db.execute("UPDATE leases SET asked = ? WHERE id = ?", (json.dumps(asked), lease))
     except BaseException:
         end(db, lease)
         raise
     return 0
+
+
+def reach(ports, config=None, proxy=None):
+    """The words that ask `up` for them."""
+    return [*(w for p in ports for w in ("--port", str(p))), *(["--config", str(config)] if config else []),
+            *(["--proxy", str(proxy)] if proxy else [])]
+
+
+def take(name, *options):
+    """What `up` prints of a lease of this process's."""
+    said = io.StringIO()
+    with redirect_stdout(said):
+        main(["up", name, "--owner", str(os.getpid()), *options])
+    return json.loads(said.getvalue())
 
 
 def end(db, lease):
@@ -599,15 +696,32 @@ def act(a):
 
 
 def list_(a):
-    db = database()
-    for name, conf in config().items():
+    db, all_ = database(), []
+    for name, conf in config(a.config).items():
+        kind = None
         try:
             kind = adapter(name, conf)
             why = why_not(db, name, kind)
         except SessionError as e:
             why = str(e)
-        print(f"{name}: " + (f"no: {why}" if why else "ready"))
+        all_.append({"name": name, "kind": kind_of(conf), "why_not": why,
+                     "sealed": getattr(kind, "sealed", False)})
+    if a.json:
+        print(json.dumps(all_))
+    else:
+        for t in all_:
+            print(f"{t['name']}: " + (f"no: {t['why_not']}" if t["why_not"] else "ready"))
     return 0
+
+
+def found(_):
+    from .browser import found as here
+    can, why_not = here()
+    for name, conf in can.items():
+        print(f"[{name}]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in conf.items()))
+    for name, why in why_not.items():
+        sys.stderr.write(f"shotbox: no {name}: {why}\n")
+    return 0 if can else 1
 
 
 def seconds(text):
@@ -628,13 +742,22 @@ def main(argv):
                "machine's browser, on a lease: docs/targets.md.")
     sub = p.add_subparsers(required=True, metavar="COMMAND")
     q = sub.add_parser("list", help="the config's targets, and whether each could start now")
+    where = {"type": Path, "metavar": "FILE", "help": "a file of targets, instead of the user's config"}
+    q.add_argument("--config", **where)
+    q.add_argument("--json", action="store_true", help="a list of objects: name, kind, why_not, and "
+                   "sealed if its browser reaches only what it's lent")
     q.set_defaults(run=list_)
+    q = sub.add_parser("found", help="the browsers here that can be driven, as a config's tables")
+    q.set_defaults(run=found)
     q = sub.add_parser("up", help="start a clean one, and say how to drive it, in JSON")
     q.add_argument("name")
+    q.add_argument("--config", **where)
     q.add_argument("--port", type=tcp_port, action="append", default=[], metavar="N",
                    help="the host's port N, as http://localhost:N there (repeatable)")
     q.add_argument("--for", type=seconds, default=1800, dest="seconds", metavar="TIME",
                    help="end it this long after asking: 90s, 30m, 2h (default 30m)")
+    q.add_argument("--proxy", type=tcp_port, metavar="N",
+                   help="have its browser go by the HTTP proxy on the host's port N, or fail")
     q.add_argument("--internet", action="store_true",
                    help="let it reach the web, though never the LAN")
     q.add_argument("--owner", type=int, metavar="PID",
@@ -662,7 +785,7 @@ if __name__ == "__main__":
         restore(sys.argv[2])
     elif sys.argv[1] == "guard":
         join(int(sys.argv[2]))
-        sys.exit(guard())
+        sys.exit(guard(sys.argv[3:]))
     else:
         net, fd, to = map(int, sys.argv[2:5])
         relay_to(net, socket.socket(fileno=fd), to, sys.argv[5])

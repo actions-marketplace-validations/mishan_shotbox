@@ -133,7 +133,57 @@ class Running:
     def start(self, lease):
         if lease.asked["ports"] and urlsplit(self.url).hostname not in LOOPBACK:
             raise SessionError("it's another machine, where localhost isn't this one")
-        return {"webdriver": self.url, "capabilities": self.capabilities, "window": self.window}
+        return {"webdriver": self.url, "capabilities": proxied(self.capabilities, lease.asked["proxy"], False), "window": self.window}
+
+
+CHROMES = {"chrome": "goog:chromeOptions", "chromium": "goog:chromeOptions", "microsoftedge": "ms:edgeOptions", "msedge": "ms:edgeOptions"}
+FIREFOX = "moz:firefoxOptions"
+# What leaves a browser with its proxy. All else is refused beside one: there
+# are more ways around it than could be listed.
+ASKED = {"browserName", "browserVersion", "platformName", "acceptInsecureCerts", "pageLoadStrategy", "timeouts", "unhandledPromptBehavior", "webSocketUrl",
+         "goog:loggingPrefs", FIREFOX, *CHROMES.values()}
+OPTIONS = {"args", "binary", "log", "mobileEmulation", "prefs"}
+ARGS = {"headless", "window-size", "window-position", "start-maximized", "width", "height", "force-device-scale-factor", "hide-scrollbars", "lang", "user-agent", "mute-audio",
+        "autoplay-policy", "use-fake-device-for-media-stream", "use-fake-ui-for-media-stream", "no-sandbox", "disable-gpu", "disable-dev-shm-usage"}
+PREFS = ("intl.", "layout.css.", "general.useragent.", "ui.", "media.autoplay.")
+
+
+def around(capabilities):
+    """The first of these that isn't known to leave a browser with its proxy, or None."""
+    options = [v for k, v in capabilities.items() if k.endswith("Options") and isinstance(v, dict)]
+    return next((str(name) for name in [
+        *(k for k in capabilities if k not in ASKED),
+        *(k for o in options for k in o if k not in OPTIONS),
+        *(a for o in options for a in o.get("args", []) if not str(a).isdecimal() and str(a).lstrip("-").split("=")[0] not in ARGS),
+        *(p for o in options for p in o.get("prefs", {}) if not p.startswith(PREFS))]), None)
+
+
+def proxied(capabilities, port, sealed):
+    """The same, for a browser that goes by the proxy on our `port`, if there's
+    one. One that isn't sealed is told to go to localhost by it too, and to
+    send no UDP past it for WebRTC, which browsers do unless they're told."""
+    if not port:
+        return capabilities
+    if it := around(capabilities):
+        raise SessionError(f"it can't be given a proxy: its capabilities have {it}, which may go around one")
+    at = f"127.0.0.1:{port}"
+    asked = capabilities | {"proxy": {"proxyType": "manual", "httpProxy": at, "sslProxy": at}}
+    if sealed:
+        return asked
+    name = str(capabilities.get("browserName") or "").lower()
+    if name in CHROMES:
+        return merged(asked, {CHROMES[name]: {"args": ["--proxy-bypass-list=<-loopback>"], "prefs": {"webrtc.ip_handling_policy": "disable_non_proxied_udp"}}})
+    if name == "firefox":
+        return merged(asked, {FIREFOX: {"prefs": {"network.proxy.allow_hijacking_localhost": True, "media.peerconnection.ice.proxy_only": True}}})
+    raise SessionError("it can't be kept to a proxy: only Chrome, Edge and Firefox can, and its capabilities' browserName is "
+                       + (repr(capabilities["browserName"]) if name else "missing"))
+
+
+def merged(ours, more):
+    """Both: a list goes on in the other's, and of two that can't both be, `more`'s is it."""
+    if isinstance(ours, dict) and isinstance(more, dict):
+        return ours | {k: merged(ours[k], v) if k in ours else v for k, v in more.items()}
+    return [*ours, *more] if isinstance(ours, list) and isinstance(more, list) else more
 
 
 def marked(capabilities, word):

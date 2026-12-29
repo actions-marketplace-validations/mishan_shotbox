@@ -133,6 +133,7 @@ class Here:
     def start(self, lease):
         proc = lease.spawn(["sleep", "300"], start_new_session=True)
         Path(self.conf["pid"]).write_text(str(proc.pid))
+        Path(f"{self.conf['pid']}.asked").write_text(json.dumps(lease.asked))
         return {"webdriver": self.conf["url"], "capabilities": self.conf.get("capabilities", {}),
                 "window": self.conf.get("window")}
 
@@ -953,6 +954,91 @@ def slow(b, driver):
     check(got == (1, [[B]]) and "lies over" in b.why(0), f"what's covered isn't tapped twice {b.why(0)}")
 
 
+def lacking(b, driver):
+    """What a target lacks, what a person found, and what is asked of `target up`."""
+    b.targets(one=driver, two=driver, none=driver)
+    steps = [{"name": "Plain", "go": "/"}, {"name": "Loud", "go": "/", "needs": ["camera", "sound"], "apart": True},
+             {"name": "After", "go": "/"}, {"name": "Fresh", "go": "/", "apart": True}]
+    lacks, own = b.tmp / "lacks.json", b.tmp / "own.toml"
+    lacks.write_text(json.dumps({"one": {"sound": "its <clock> stands", "camera": None, "extra": None}, "two": {"sound": None, "camera": None, "*": None}, "none": {"*": "it isn't sealed"}}))
+    got = b.walk(steps, "one", "two", more=("--lacks", str(lacks)))
+    check(got[0] == 2 and got[1] == [[W, N, N, W], [W] * 4], f"a step that needs what a target lacks isn't tried there {got}")
+    check(b.why(1) == "it needs sound: its <clock> stands" and "step 2 couldn't be tried" in b.why(2) and "its &lt;clock&gt; stands" in b.page,
+          f"and it says why {b.why(1)} {b.why(2)}")
+    b.pid.unlink(missing_ok=True)
+    got = b.walk(steps, "none", more=("--lacks", str(lacks)))
+    check(got == (2, [[N] * 4]) and b.why(3) == "it isn't sealed" and not b.pid.exists(), f"one that lacks all isn't even started {got} {b.why(3)}")
+    for said, why in ({"one": ["sound"]}, "lacks.json"), ({"one": {"sound": 1}}, "or null"), ({"one": {"soud": "x", "camera": None}}, "if it has sound"), \
+            ({"two": {}}, "says nothing of one"), ({"one": {"sound": None, "camera": None}, "won": {"sound": "x"}}, "no target won"):
+        lacks.write_text(json.dumps(said))
+        check(b.walk(steps, "one", more=("--lacks", str(lacks))) == (2, []) and why in b.said, f"a word it doesn't know, or that's missing, is told {b.said}")
+
+    own.write_text((b.tmp / "shotbox/targets.toml").read_text().replace("[two]", "[mine]"))
+    got = b.walk(steps[:1], "mine", more=("--config", str(own), "--port", "4001", "--port", "4002", "--proxy", "4003"))
+    asked = json.loads(Path(f"{b.pid}.asked").read_text())
+    check(got[1] == [[W]] and asked["ports"] == [b.site, 4001, 4002, 4003] and asked["proxy"] == 4003, f"a file's target, ports and a proxy {got} {asked}")
+
+    away = "http://192.0.2.1"
+    for more, ports, internet in (("--proxy", "4003"), [4003], False), ((), [], True):
+        b.walk(steps[:1], "one", site=away, more=more)
+        asked = json.loads(Path(f"{b.pid}.asked").read_text())
+        check(asked["ports"] == ports and asked["internet"] == internet, f"another site is reached by the proxy or the internet, not both {more} {asked}")
+    own.write_text('[sealed]\nkind = "browser"\ndriver = "true"\n')
+    got = b.walk(steps[:1], "sealed", site=away, more=("--config", str(own)))
+    check(got == (2, []) and "sealed reaches only ports of this machine" in b.said and away in b.said and not b.out.exists(), f"a sealed browser that can't reach it is told before anything starts {got} {b.said}")
+
+    heeds = json.dumps({"webdriver": driver["url"], "capabilities": {"browserName": "firefox"}, "proxy": 4003})
+    own.write_text(f"""[heeds]\nkind = "command"\nrun = {json.dumps(["sh", "-c", f"echo '{heeds}'; exec sleep 60"])}\n""")
+    for more, told in (("--proxy", "4003"), True), ((), False):
+        got = b.walk(steps[:1], "heeds", more=("--config", str(own), *more))
+        check(got == (0, [[W]]) and ("Chrome can still send WebRTC past" in b.page) == told, f"what isn't known of a proxy is on the page {told} {got} {b.why(0)}")
+
+    (b.tmp / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    found = b.tmp / "found.toml"
+    found.write_text("""title = "T"\ndate = "2026-12-27"\nsummary = "It loses <work>"
+[[finding]]\ntitle = "Gone"\nseverity = "major"\non = ["one"]\nseen = "s"\nexpected = "e"\nsteps = ["Reload"]
+pictures = [{ file = "shot.png", shows = "Empty" }]\n""")
+    got = b.walk(steps[:1], "one", more=("--findings", str(found)))
+    check(got == (1, [[W]]) and b.headline() == "Found by hand: 1 major. In the steps: All 1 work" and b.page.index("It loses &lt;work&gt;") < b.page.index("Gone") < b.page.index("Every step")
+          and 'src="finding-1-1.png"' in b.page and (b.out / "finding-1-1.png").exists() and (b.out / "1-1.png").exists(), "what a person found is on the page, before the steps")
+    first = b.out
+    b.walk(steps[:1], "two")
+    plain = b.out
+    (b.tmp / "more.toml").write_text(found.read_text().replace("It loses <work>", "It <also> stutters").replace('"Gone"', '"Slow"').replace('"major"', '"critical"'))
+    (b.tmp / "small.toml").write_text(found.read_text().replace('"major"', '"minor"'))
+
+    def join(*folders, more=()):
+        join.n += 1
+        out = b.tmp / f"joined{join.n}"
+        r = subprocess.run([SB, "walk", *(w for f in folders for w in ("--join", str(f))), *more, "--out", str(out)], env=b.env, capture_output=True, text=True)
+        got = json.loads((out / "results.json").read_text())
+        return r.returncode, got["summary"], got, (out / "index.html").read_text(), out
+    join.n = 0
+    code, said, got, page, out = join(plain, first)
+    file = got["findings"]["finding"][0]["pictures"][0]["file"]
+    check(code == 1 and said == "Found by hand: 1 major. In the steps: All 2 work" and "Gone" in page and f'src="{file}"' in page and (out / file).exists(),
+          f"what was found in a walk is on the joined page too, and in its status {code} {said}")
+    code, said, got, page, again = join(out, more=("--findings", str(b.tmp / "more.toml")))
+    check(code == 1 and said.startswith("Found by hand: 1 critical, 1 major.") and "Slow" in page and "Gone" in page and "It &lt;also&gt; stutters It loses" in page, f"and beside a join's own, joined again {code} {said}")
+    check(join(plain, first, more=("--findings", str(found)))[1] == "Found by hand: 1 major. In the steps: All 2 work", "the same one is told once")
+    (first / "finding-1-1.png").unlink()
+    _, _, got, _, _ = join(first)
+    check(got["findings"]["finding"][0]["pictures"] == [] and "picture is lost: Empty" in got["notes"][-1], f"one whose picture is gone stays {got['notes']}")
+    got = b.walk(steps[:1], "one", more=("--findings", str(b.tmp / "small.toml")))
+    check(got[0] == 0 and b.headline() == "Found by hand: 1 minor. In the steps: All 1 work", f"a minor one is told, and is no failure {got} {b.headline()}")
+    found.write_text('title = "T"')
+    got = b.walk(steps[:1], "one", more=("--findings", str(found)))
+    check(got == (2, []) and "it needs summary" in b.said and not b.out.exists(), "a findings file that's wrong is told before anything is walked")
+
+
+def first_lines():
+    """Of what a driver says, its reason, and none of its stack."""
+    clean = walk.Secrets()
+    for said, want in (("session not created: x\nfrom chrome not reachable\n#0 0x55", "session not created: x from chrome not reachable"),
+                       ("no such element\n#0 0x55", "no such element"), ("one line", "one line")):
+        check(walk.brief(said, clean) == want, f"a driver's reason is told whole: {walk.brief(said, clean)}")
+
+
 def stand_in(b, driver):
     b.targets(one=driver, two=driver, gone={**driver, "url": "http://127.0.0.1:9"})
     typed = {"name": "Type", "go": "/", "type": {"secret": "PW"}, "into": "Password"}
@@ -1077,7 +1163,11 @@ def refused(b, driver):
           "a folder with something in it is left as it is")
 
 
-def main():
+# Each group is a run of its own, so that they can go at once.
+GROUPS = "quick", "chrome", "fails", "pages"
+
+
+def main(on):
     if subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode:
         return "all of it: no systemd of the user's"
     if sys.version_info < (3, 11):
@@ -1085,29 +1175,37 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         b = Bench(Path(tmp))
         fake = {"url": f"http://127.0.0.1:{serve(StandIn)}"}
-        secrets()
-        typed_into()
-        refused(b, fake)
-        stand_in(b, fake)
-        commands(b, fake)
-        console(b)
-        groups(b, fake)
+        if "quick" in on:
+            secrets()
+            typed_into()
+            refused(b, fake)
+            stand_in(b, fake)
+            lacking(b, fake)
+            first_lines()
+            commands(b, fake)
+            console(b)
+            groups(b, fake)
         program = os.environ.get("SHOTBOX_CHROMEDRIVER") or shutil.which("chromedriver")
         chrome = os.environ.get("SHOTBOX_CHROME") or shutil.which("google-chrome")
-        if not (program and chrome):
+        if on != {"quick"} and not (program and chrome):
             return "in a real browser: no chromedriver and Chrome"
-        with started(program, Path(tmp) / "b", "--disable-build-check", unasked=True) as (_, url):
-            driver = {"url": url, "capabilities": {"goog:chromeOptions": {
-                "binary": chrome, "args": ["--headless=new", "--window-size=900,700"]}}}
-            real(b, driver)
-            slow(b, driver)
-            by_hand(b, driver)
-            honest(b, driver)
-            left_over(b, program, ["--disable-build-check"], driver["capabilities"])
+        capabilities = {"goog:chromeOptions": {
+            "binary": chrome, "args": ["--headless=new", "--window-size=900,700"]}}
+        if on & {"chrome", "fails"}:
+            with started(program, Path(tmp) / "b", "--disable-build-check", unasked=True) as (_, url):
+                driver = {"url": url, "capabilities": capabilities}
+                if "chrome" in on:
+                    real(b, driver)
+                    slow(b, driver)
+                    by_hand(b, driver)
+                    left_over(b, program, ["--disable-build-check"], capabilities)
+                if "fails" in on:
+                    honest(b, driver)
         gecko, firefox = os.environ.get("SHOTBOX_GECKODRIVER") or shutil.which("geckodriver"), os.environ.get("SHOTBOX_FIREFOX") or shutil.which("firefox")
-        with started(program, Path(tmp) / "c") as (_, url):
-            by_a_page(b, program, "chrome", url, {"browserName": "chrome", **driver["capabilities"]})
-        if gecko and firefox:
+        if "pages" in on:
+            with started(program, Path(tmp) / "c") as (_, url):
+                by_a_page(b, program, "chrome", url, {"browserName": "chrome", **capabilities})
+        if "pages" in on and gecko and firefox:
             options = {"browserName": "firefox", "moz:firefoxOptions": {"binary": firefox, "args": ["-headless"]}}
             with started(gecko, Path(tmp) / "g", "--websocket-port", "0") as (_, url):
                 by_a_page(b, program, "firefox", url, options)
@@ -1117,7 +1215,7 @@ def main():
                 break
             time.sleep(0.1)
         check(not of(tmp), f"nothing that these tests started is left {[*of(tmp).values()] or ''}")
-        if not (gecko and firefox):
+        if "pages" in on and not (gecko and firefox):
             return "that no Firefox is left: no geckodriver and Firefox"
 
 
@@ -1125,6 +1223,8 @@ hung, asked, closed = threading.Event(), [], []
 if __name__ == "__main__":
     if sys.argv[1:2] == ["hand"]:
         sys.exit(hand(*sys.argv[2:]))
-    not_run = main()
+    if unknown := {*sys.argv[1:]} - {*GROUPS}:
+        sys.exit(f"no group {', '.join(sorted(unknown))}: {', '.join(GROUPS)}")
+    not_run = main({*(sys.argv[1:] or GROUPS)})
     print(f"{'skip' if not_run else '    '}  walk: {checks} checks, {fails} failed" + (f"; NOT RUN: {not_run}" if not_run else ""))
     sys.exit(bool(fails))

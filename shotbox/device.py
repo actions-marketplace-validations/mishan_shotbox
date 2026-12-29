@@ -54,6 +54,7 @@ def alone(lease):
 
 
 class Device(Android):
+    sealed = False
     capabilities = {"browserName": "chrome", "goog:chromeOptions": OPTIONS}
 
     def __init__(self, conf):
@@ -169,6 +170,8 @@ class Device(Android):
 
     def start(self, lease):
         self.name = lease.target
+        if lease.asked["proxy"]:
+            raise SessionError("it can't be kept to a proxy: it's on a network of its own")
         self.save(lease)
         self.shell(None, "input keyevent WAKEUP; wm dismiss-keyguard; svc power stayon true; "
                          "settings put secure show_ime_with_hard_keyboard 1")

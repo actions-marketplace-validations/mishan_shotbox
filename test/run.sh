@@ -24,12 +24,34 @@ if [ -n "${SHOTBOX_LINES-}" ]; then
   echo "$l" | grep -qx '[0-9][0-9]*-[0-9][0-9]*' && [ "${l%-*}" -le "${l#*-}" ] \
     || { echo "SHOTBOX_LINES is FROM-TO, not $l" >&2; exit 2; }
   # A range with no test in it would pass, as one mistyped would: a test
-  # is an ok or fail, or a browser() run, past the setup that defines them.
+  # is an ok or fail, or a browser() or suite() run, past the setup that defines them.
   awk -v a="${l%-*}" -v b="${l#*-}" '/^#: part / { parted = 1 }
-    parted && NR >= a + 0 && NR <= b + 0 && /(^|[ ;&|{(])(ok|fail|browser) [a-z"]/ { t = 1 }
+    parted && NR >= a + 0 && NR <= b + 0 && /(^|[ ;&|{(])(ok|fail|browser|suite) [a-z"]/ { t = 1 }
     END { exit !t }' "$0" || { echo "SHOTBOX_LINES: no test in lines $l" >&2; exit 2; }
   exec sh -c "$(awk -v a="${l%-*}" -v b="${l#*-}" '/^#: part / { parted = 1 }
     /^#: end$/ { ended = 1 } !parted || ended || NR >= a + 0 && NR <= b + 0' "$0")" "$0"
+fi
+# SHOTBOX_LANES=1 runs each part, those in a browser first, in three lanes at
+# once, then those that time what's on the screen, each alone. Two walks in
+# Chrome at once lose what's typed, so targets and walk share a lane.
+if [ -n "${SHOTBOX_LANES-}" ]; then
+  unset SHOTBOX_LANES
+  logs=$(mktemp -d)
+  trap 'rm -rf "$logs"' EXIT
+  lane() {
+    for p; do
+      # A shell's background job, and what it starts, is deaf to SIGINT.
+      SHOTBOX_PART=$p env --default-signal=INT,QUIT sh "$0" > "$logs/$p" 2>&1 || : > "$logs/$p.failed"
+      echo "== $p"; cat "$logs/$p"
+    done
+  }
+  lane targets walk & lane taps browser & lane before-after before-after-pages mutate &
+  wait
+  lane core input a11y a11y-2 record
+  failed=$(cd "$logs" && ls | sed -n 's/\.failed$//p' | tr '\n' ' ')
+  echo
+  [ -z "$failed" ] && echo "all parts passed" || { echo "failed: $failed"; exit 1; }
+  exit
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 sb=$here/../bin/shotbox
@@ -46,6 +68,13 @@ keep() {
     { cp -R "$tmp"/. "$kept" 2>/dev/null || :; printf '%s\n' "$1" > "$kept/FAILED"; }) || :
 }
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); keep "$1"; }
+# A Python test file, NAME, with what it's to be given: it counts its own.
+suite() {
+  set +e; python3 "$here/$1.py" ${2-} > "$tmp/$1.log" 2>&1; st=$?; set -e
+  cat "$tmp/$1.log"
+  fails=$((fails + $(grep -c '^FAIL' "$tmp/$1.log" || true)))
+  [ $st = 0 ] || grep -q "^FAIL" "$tmp/$1.log" || fail "$1.py: status $st"
+}
 esc=$(printf '\033')
 audio() { command -v pipewire >/dev/null && command -v wireplumber >/dev/null && command -v pactl >/dev/null; }
 atspi() { python3 -c 'import gi; gi.require_version("Adw", "1"); gi.require_version("Atspi", "2.0")' 2>/dev/null \
@@ -75,6 +104,12 @@ browser() {
 }
 
 #: part core
+# A part that CI or SHOTBOX_LANES doesn't name is one that never runs there.
+parts=$(sed -n 's/^#: part //p' "$0" | sort -u | tr '\n' ' ')
+lanes=$(grep -oE '\blane [a-z][a-z0-9 -]*' "$0" | sed 's/^lane //' | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')
+ci=$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$here/../.github/workflows/ci.yml" | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')
+[ "$parts" = "$lanes" ] && [ "$parts" = "$ci" ] && ok "each part is run by CI and by SHOTBOX_LANES" \
+  || fail "parts: $parts; lanes: $lanes; CI: $ci"
 # One version: the Python package's, the Node package's and its lockfile's,
 # the MCP registry's entry, and the changelog's newest release.
 root=$here/..
@@ -300,12 +335,6 @@ set +e; python3 "$here/usage_test.py" > "$tmp/usage.log" 2>&1; st=$?; set -e
 cat "$tmp/usage.log"
 fails=$((fails + $(grep -c '^FAIL' "$tmp/usage.log" || true)))
 [ $st = 0 ] || grep -q "^FAIL" "$tmp/usage.log" || fail "usage_test.py: status $st"
-for t in targets_test walk_test findings_test device_test android_target_test; do
-  set +e; python3 "$here/$t.py" > "$tmp/$t.log" 2>&1; st=$?; set -e
-  cat "$tmp/$t.log"
-  fails=$((fails + $(grep -c '^FAIL' "$tmp/$t.log" || true)))
-  [ $st = 0 ] || grep -q "^FAIL" "$tmp/$t.log" || fail "$t.py: status $st"
-done
 scratch=$("$sb" run -- sh -c 'echo $SHOTBOX_SCRATCH')
 [ ! -e "$scratch" ] && ok "the scratch dir is removed" || fail "left $scratch behind"
 set +e; "$sb" run -- sh -c 'exit 7'; st=$?; set -e
@@ -1257,8 +1286,8 @@ printf 'click 1 1 --hold 10 &\n0.2 wait window nope --timeout 0.3 --failed %s\n'
 printf 'wait window nope --timeout 0.3 &\n10 park\n' > "$tmp/play-behind"
 "$sb" run --env WORD=hello -- sh -c "'$here/window.py' entry '$tmp/entry.log' &
   '$sb' play '$tmp/play' && sleep 0.3 && ! '$sb' play '$tmp/play-unset' 2> '$tmp/play.err' &&
-  for f in fails behind; do s=\$(date +%s%N) && ! '$sb' play '$tmp/play-'\$f 2>> '$tmp/play.err' &&
-    echo \$(((\$(date +%s%N) - s) / 1000000)) >> '$tmp/play.ms' || exit 1; done" \
+  for f in fails behind; do s=\$('$here/ms.sh') && ! '$sb' play '$tmp/play-'\$f 2>> '$tmp/play.err' &&
+    echo \$((\$('$here/ms.sh') - s)) >> '$tmp/play.ms' || exit 1; done" \
   && [ "$(cat "$tmp/entry.log")" = 'hello#${WORD}' ] \
   && grep -qx "shotbox: $tmp/play-unset:2: \${NOPE} isn't set" "$tmp/play.err" \
   && grep -q "^shotbox: $tmp/play-fails:2: gave up waiting .*; the screen then: $tmp/play-failed.png$" "$tmp/play.err" \
@@ -1275,10 +1304,10 @@ pl=play$$
 "$sb" spawn --session "$pl" -- "$here/held.py" held "$tmp/play-held.log" >/dev/null
 "$sb" --session "$pl" wait window held --timeout 10
 command -v ffmpeg >/dev/null && rec="record '$tmp/play.mp4' --seconds 4 &" || rec=
-s=$(date +%s%N)
+s=$("$here/ms.sh")
 printf '%s\n' "click 50 50 --window held" "$rec" "1 key a" "+0.5 key b" "2.5 key e &" \
   "wait line --from-start '^press e ' '$tmp/play-held.log'" "+0.5 key \${KEY}" "3.5 key d" \
-  | "$sb" --session "$pl" play - > /dev/null && ms=$((($(date +%s%N) - s) / 1000000)) || ms=
+  | "$sb" --session "$pl" play - > /dev/null && ms=$(($("$here/ms.sh") - s)) || ms=
 "$sb" stop "$pl" >/dev/null
 got=$(awk '$1 == "press" { t[$2] = $3 } END { b = t["b"] - t["a"]; c = t["c"] - t["e"]
   d = t["d"] - t["a"]; printf "%.3f %.3f %.3f", b, c, d
@@ -1949,8 +1978,8 @@ timed() {
   "$here/gtk4_window.py" & app=$!
   "$sb" wait node Save >/dev/null || { echo "9999 0 no window" >> "$out"; return; }
   kill -STOP $app
-  s=$(date +%s%N); "$@" > "$out.got" 2>&1; st=$?
-  echo "$(( ($(date +%s%N) - s) / 1000000 )) $st $app $*: $(tail -1 "$out.got")" >> "$out"
+  s=$("$here/ms.sh"); "$@" > "$out.got" 2>&1; st=$?
+  echo "$(($("$here/ms.sh") - s)) $st $app $*: $(tail -1 "$out.got")" >> "$out"
 }
 speak=$(command -v orca >/dev/null && echo "a11y speak")
 for w in "" gtk4-old; do
@@ -2012,8 +2041,8 @@ cut() {   # NAME COMMAND...: a fresh trap ($focused), its tree saved, armed, the
     || { echo "$1 99999 0 0 0" >> "$out"; return; }
   kill -USR1 $app; sleep 0.2
   name=$1; shift
-  s=$(date +%s%N); "$@" > "$out.$name" 2>&1; st=$?
-  echo "$name $(( ($(date +%s%N) - s) / 1000000 )) $st $app $(grep -c stopped "$out.log")" >> "$out"
+  s=$("$here/ms.sh"); "$@" > "$out.$name" 2>&1; st=$?
+  echo "$name $(($("$here/ms.sh") - s)) $st $app $(grep -c stopped "$out.log")" >> "$out"
 }
 cut tree "$sb" a11y tree --timeout 3
 cut lint "$sb" a11y lint --timeout 3
@@ -2153,13 +2182,13 @@ END
   "$sb" wait window $w >/dev/null
   [ $how = calm ] || kill -USR1 $app
   [ $t = 1 ] || { "$sb" wait stable >/dev/null; echo "$(date +%s.%N) stable" >> "$log"; }
-  s=$(date +%s%N)
+  s=$("$here/ms.sh")
   case $how in
     py) PYTHONPATH="$here/.." python3 -c "import shotbox; print(shotbox.Screen().wait_idle(timeout=$t))" ;;
     pick) "$sb" wait idle --timeout $t --window 'plain|gtk4-block' ;;
     *) "$sb" wait idle --timeout $t ;;
   esac > "$log.out" 2>&1
-  echo "$(date +%s.%N) idle $? $(( ($(date +%s%N) - s) / 1000000 )) $app $(tail -1 "$log.out")" >> "$log"
+  echo "$(date +%s.%N) idle $? $(($("$here/ms.sh") - s)) $app $(tail -1 "$log.out")" >> "$log"
   kill $app $msg; wait $app
 done
 echo end >> "$out"
@@ -3735,6 +3764,17 @@ else
   echo "skip  the declarations: no TypeScript (npm install)"
 fi
 
+#: part targets
+suite targets_test
+suite browser_target_test
+suite findings_test
+suite device_test
+suite android_target_test
+suite walk_test "quick chrome"
+
+#: part walk
+suite walk_test "fails pages"
+
 #: part mutate
 browser mutate "mutated, in a browser"
 
@@ -3744,6 +3784,10 @@ browser before-after "before and after, in a browser"
 #: part before-after-pages
 browser before-after-pages "before and after, page by page, in a browser"
 
+#: part taps
+browser sweep "sweep, in a browser"
+browser taps "taps, in a browser"
+
 #: part browser
 browser browser "browser helpers"
 browser flows "flow files, checked"
@@ -3751,8 +3795,6 @@ browser flows-layout "flow drawings, laid out"
 browser flows-page "flow documents, in a browser"
 browser layout "layout, in a browser"
 browser spots "spots, in a browser"
-browser sweep "sweep, in a browser"
-browser taps "taps, in a browser"
 # wait idle and a browser: Chromium answers, but its page can't be asked,
 # and that's said: by its document with --a11y, by its child processes
 # without, or when it keeps off the bus. Here, where Playwright's Chromium

@@ -174,7 +174,12 @@ def refused(b):
     check(r.returncode and "unlock it by hand" in r.stderr, "a locked one is refused")
     changes = [c for c in b.now()[1] if c != ["devices"] and "dumpsys" not in c[-1]]
     check(not changes, f"and nothing is changed on any: {changes}")
-    b.write(locked=0, guarded=True)
+    b.write(locked=0)
+    r = b.sb("up", "tablet", "--proxy", "8000")
+    check(r.returncode and "can't be kept to a proxy" in r.stderr, f"a proxy it wouldn't keep to is refused: {r.stderr}")
+    listed = json.loads(b.sb("list", "--json").stdout)
+    check([(t["sealed"], t["why_not"]) for t in listed] == [(False, None)], f"one that's ready isn't called sealed: {listed}")
+    b.write(guarded=True)
     before = b.now()[0]
     r = b.sb("up", "tablet")
     check(r.returncode and "permission monitoring" in r.stderr and "\tat " not in r.stderr,
