@@ -185,12 +185,15 @@ export async function shoot (context, pages, {
             mask: masks.map((m) => page.locator(m.selector)), maskColor: '#888' }));
         /* For a picture of more than the window Chromium puts the text size
            back to 100%. It's set again until that's taken, and a page drawn at
-           another size is left blank, so that none such is taken for it. */
-        const none = tab.chrome && view.textSize !== 100 && (tall > view.height || wide > view.width) ? await shot(':root { display: none !important }') : null;
+           another size is left blank, so that none such is taken for it: as
+           small as the window, or at the page's size if that was asked for
+           before the text size went. */
+        const more = tab.chrome && view.textSize !== 100 && (tall > view.height || wide > view.width);
         const take = async () =>
         {
-            if (!none)
+            if (!more)
                 return shot();
+            let png, whole;
             for (let n = 0; n < TRIES; n++)
             {
                 let done = false;
@@ -198,11 +201,15 @@ export async function shoot (context, pages, {
                 taken.catch(() => {});
                 while (!done)
                     await enlarge(tab, view);
-                const png = await taken;
+                png = await taken;
                 await enlarge(tab, view);
-                if (!none.equals(png))
+                whole = png.readUInt32BE(20) > view.height || png.readUInt32BE(16) > view.width;
+                if (!await ask(of, blank, png.toString('base64')))
                     return png;
             }
+            /* A page can be blank by itself. */
+            if (whole)
+                return png;
             throw new Error(`its text didn't stay at ${view.textSize}%`);
         };
         view.cut = tall > TALLEST;

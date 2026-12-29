@@ -437,7 +437,28 @@ test('shoot: a page longer than the window is drawn at its text size', async () 
 {
     const page = (size) => ({ a: `<style>html { font-size: ${size} } body { font-size: 1rem }</style><b class="who">Ann</b>${words(60)}<p style="height:10vh;background:teal">Low</p>` });
     const mask = [{ selector: '.who', reason: 'who is on' }];
-    const [large, pixels] = await Promise.all([run(page('medium'), { mask, textSizes: [200] }), run(page('32px'), { mask })]);
+    /* Its first pictures are measured at its size and drawn at another. */
+    let lost = 0;
+    const losing = (context) => context.on('page', (p) =>
+    {
+        const { screenshot } = p, { newCDPSession } = context;
+        let losing = false;
+        p.screenshot = async (o) =>
+        {
+            losing = lost < 4 && /^@media/.test(o.style);
+            lost += losing;
+            return screenshot.call(p, o).finally(() => { losing = false; });
+        };
+        context.newCDPSession = async (of) =>
+        {
+            const session = await newCDPSession.call(context, of), { send } = session;
+            session.send = (what, how) => losing && what === 'Page.setFontSizes' ? new Promise((ok) => setTimeout(ok, 5)) : send.call(session, what, how);
+            return session;
+        };
+    });
+    const [large, pixels] = await Promise.all([run({ ...page('medium'), empty: '<p style="height:200vh"></p>' }, { mask, textSizes: [200] }, undefined, {}, losing), run(page('32px'), { mask })]);
+    assert.equal(lost, 4);
+    assert.match(large.text, /empty at 390 px, light, 200% text: nothing shows on it/);
     const [a, b] = await Promise.all([large, pixels].map((r) => fs.readFile(path.join(r.out, r.views[0].file ?? 'views.json'))));
     assert.ok(a.readUInt32BE(20) > 4000);
     assert.ok(a.equals(b), large.text);
