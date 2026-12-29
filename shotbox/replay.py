@@ -306,7 +306,8 @@ const read = (n) => {
         const data = !cut ? n.data : n.data.replace(/\S+/g, (word, from) => {
             range.setStart(n, from);
             range.setEnd(n, from + word.length);
-            return [...range.getClientRects()].some((r) => reached(at, r)) ? word : '';
+            const rects = [...range.getClientRects()].map(box), sum = (boxes) => boxes.reduce((all_, [l, t, r, b]) => all_ + Math.max(0, r - l) * Math.max(0, b - t), 0);
+            return sum(rects.map((r) => both(at, r))) >= sum(rects) / 2 ? word : '';
         });
         return pre ? data : data.replace(/\s+/g, ' ');
     }
