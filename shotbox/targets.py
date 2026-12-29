@@ -586,7 +586,7 @@ def up(a):
                                    *filter(None, sys.path)]), "PATH": os.environ["PATH"],
            "XDG_STATE_HOME": str(state.parent.parent),
            **{k: os.environ[k] for k in ("TMPDIR",) if k in os.environ}}
-    restore = [f"--property=ExecStopPost=-{sys.executable} -m shotbox.targets restore {lease}"
+    restore = [f'--property=ExecStopPost=-"{sys.executable}" -m shotbox.targets restore {lease}'
                ] if hasattr(kind, "restore") else []
     try:
         # "truncate:" would empty it again for ExecStopPost.

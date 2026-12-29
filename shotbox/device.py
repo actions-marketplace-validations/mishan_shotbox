@@ -137,7 +137,10 @@ class Device(Android):
 
     def act(self, lease, info, action, args):
         with alone(lease.id):
-            if not targets.on(lease.id):
+            with closing(targets.database()) as db:
+                held = db.execute("SELECT 1 FROM devices WHERE lease = ?", (lease.id,)).fetchone()
+            # Its unit is still on for a moment after the device is put back.
+            if not held or not targets.on(lease.id):
                 raise SessionError(f"lease {lease.id} has ended")
             return super().act(lease, info, action, args)
 

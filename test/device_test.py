@@ -232,6 +232,22 @@ def put_back(b):
     check(not (b.tmp / "slow").exists() and b.now()[0] == before, "and an action that a lease's end overtook")
 
     lease = b.up()["lease"]
+    subprocess.run([sys.executable, "-m", "shotbox.targets", "restore", lease], check=True,
+                   cwd=HERE.parent.parent, env=b.env())
+    r = b.sb("act", lease, "rotate", "portrait")
+    check(r.returncode and "has ended" in r.stderr and b.now()[0] == before,
+          f"an action between that and the unit's end is refused: {r.stderr}")
+    b.sb("down", lease)
+
+    python = b.tmp / "100% mine/python3"
+    python.parent.mkdir()
+    python.symlink_to(sys.executable)
+    r = subprocess.run([python, SB, "target", "up", "tablet"], capture_output=True, text=True, env=b.env())
+    check(r.returncode == 0 and b.now()[0] != before, f"a Python in a folder with a space leases it: {r.stderr}")
+    b.sb("down", "--all")
+    check(b.now()[0] == before, "and puts it back")
+
+    lease = b.up()["lease"]
     b.write(forwards=[*before["forwards"], [SERIAL, "tcp:6", "localabstract:chrome_devtools_remote"]])
     b.sb("down", lease)
     check(b.now()[0] == before, "and what the driver forwarded to Chrome")
