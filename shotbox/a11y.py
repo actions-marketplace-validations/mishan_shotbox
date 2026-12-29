@@ -3817,8 +3817,13 @@ def both_looks(first, second, still):
     for key in [*old, *(key for key in new if key not in old)]:
         k, was, now = key[1], old.get(key, []), new.get(key, [])
         fell = [a for a in was if a[0] == 0 and a[1]._drew.get(k)]
-        runs = {n.get("_run") for _, n, _ in fell}
-        more = [a for a in now if a[1].get("_run") not in runs]
+        # Two lines can have the same words: each of `fell` answers for one.
+        left, more = collections.Counter(n.get("_run") for _, n, _ in fell), []
+        for a in now:
+            run = a[1].get("_run")
+            left[run] -= 1
+            if left[run] < 0:
+                more.append(a)
         if now and len(now) >= now[0][1].get("_lines", 1) and all(settled(*a[:2], k) for a in now):
             got = fell + more
         elif any(n._drew.get(k) for _, n, _ in was):
