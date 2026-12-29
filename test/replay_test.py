@@ -264,6 +264,8 @@ def looks_and_proof(b):
     secret = walk.Secrets(PW="hunter2")
     said = walk.brief("a \x1b]0;b\x07 \u202ec hun\u200eter\x1b2 \x01d\x02\nmore", secret)
     check(said == "a ]0;b c [PW] d", f"nothing that a terminal acts on is told, nor a secret that it was in {said!r}")
+    said = walk.brief("it says al\u200epha", walk.Secrets(PW="al\u200epha"))
+    check(said == "it says [PW]", f"nor one that has such a character itself {said!r}")
     lines = [replay.flat(line) for line in ("Unsaved changes. Try again.", "12 charges, 3.5 kg", "Step 1", "Charge your card", "Not paid", "Re-opened, -1 item", "Un\u00adsent", "Cafe\u0301", "\u4fdd\u5b58\u3057\u307e\u3057\u305f",
                                              "At 12:05, 1 234 seats, -$7 of .8, 6-9", "Room 42.")]
     for words, loose, whole in (("saved", 1, 0), ("unsaved changes", 1, 1), ("Try  AGAIN", 1, 1), ("2 charges", 1, 0), ("12 charges", 1, 1), ("5 kg", 1, 0), ("3.5 kg", 1, 1), ("1 charge", 0, 0), ("paid", 1, 1),
@@ -399,17 +401,17 @@ def words(b):
     page = """<title>x</title><style>body.away { display: none }</style><body%s><h2>Step 1</h2><p>Charge <b>your</b> card</p><table><tr><td>2<td>items</table>
         <p style='display:flex;gap:4px'><span>7</span> <span>pears</span></p><p style='display:flex;gap:90px'><b>8</b><b>plums</b></p><p style='display:flex'><b>9</b><b>5 figs</b></p>
         <ul style='display:flex'><li><a style='display:block;padding:9px'>6 limes</a></li><li><a style='display:block;padding:9px'>Total</a></li></ul>
-        <p>You have <span style='display:inline-flex'>3</span> dates</p><p style='display:flex;flex-direction:row-reverse;justify-content:flex-end;gap:4px'><b>paid</b><b>Not</b></p><details><summary>Help</summary>Folded</details>
+        <p>You have <span style='display:inline-flex'>3</span> dates</p><p style='display:flex;flex-direction:row-reverse;justify-content:flex-end;gap:4px'><b>paid</b><b>Not</b></p><details><summary>Help</summary>Folded</details><p style='width:9ch;overflow:hidden;white-space:nowrap;font-family:monospace'>Order nr Failed</p>
         <p style='display:none'>Hidden</p><script>const x = 'In a script'</script>"""
     for body, there in (("", True), (" class=away", False), (" style='display:contents'", True)):
         with lent(b) as got, walk.guarded({}) as guard:
             browser = walk.Leased(got, guard)
             try:
                 browser.go("data:text/html," + urllib.parse.quote(page % body), 5)
-                found = [w for w in ("step 1", "charge your card", "1 charge", "2 items", "7 pears", "8 plums", "5 figs", "6 limes", "You have 3 dates", "not paid", "Help", "Folded", "Hidden", "In a script") if replay.saw(browser, [{"see": w}], [], None)[1]]
+                found = [w for w in ("step 1", "charge your card", "1 charge", "2 items", "7 pears", "8 plums", "5 figs", "6 limes", "You have 3 dates", "not paid", "Help", "Folded", "Order nr", "Failed", "Hidden", "In a script") if replay.saw(browser, [{"see": w}], [], None)[1]]
             finally:
                 browser.quit()
-        check(found == ["step 1", "charge your card", "7 pears", "6 limes", "You have 3 dates", "not paid", "Help"] * there, f"<body{body}> shows {found}")
+        check(found == ["step 1", "charge your card", "7 pears", "6 limes", "You have 3 dates", "not paid", "Help", "Order nr"] * there, f"<body{body}> shows {found}")
 
 
 def acted(b):
@@ -424,6 +426,14 @@ def acted(b):
         if "act" in step:
             browser.post("window/rect", width=700, height=900)
         return found
+    file = b.write("moved", name="alone", moved={"right": {"see": "Cart"}, "wrong": {"see": "Lost"}, "step": [poke]})
+
+    def arriving(browser, site, step, *rest):
+        browser.go("data:text/html,<h1>Cart</h1>", 5)
+        return done(browser, site, step, *rest)
+    with mock.patch.object(replay, "do", arriving), mock.patch.object(replay, "MOST", replay.SHOWN):
+        b.replay(file, b.new, "--prove")
+    check([t[1] for t in b.tries(file)] == [RIGHT], f"an act that's the only step {b.tries(file)} {b.said}{b.err}")
     for what, does, last, comes in (
             ("nothing says", "out.textContent = 'Added'", add, False), ("what it waits for came", "out.textContent = 'Added'", {**add, "see": "Added"}, True), ("it was there already", "", {**add, "see": "Cart"}, False),
             ("it went", "this.remove()", {**add, "gone": {"css": "button"}}, True), ("a scroll", "", {"name": "Down", "scroll": 300}, True), ("a scroll and a dead button", "", {**add, "scroll": 300}, False),

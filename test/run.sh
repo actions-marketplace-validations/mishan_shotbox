@@ -74,6 +74,7 @@ suite() {
   cat "$tmp/$1.log"
   fails=$((fails + $(grep -c '^FAIL' "$tmp/$1.log" || true)))
   [ $st = 0 ] || grep -q "^FAIL" "$tmp/$1.log" || fail "$1.py: status $st"
+  [ "${SHOTBOX_BROWSER-}" != required ] || ! grep -q "NOT RUN" "$tmp/$1.log" || fail "$1.py skipped"
 }
 esc=$(printf '\033')
 audio() { command -v pipewire >/dev/null && command -v wireplumber >/dev/null && command -v pactl >/dev/null; }
