@@ -6,6 +6,59 @@ program does reaches your desktop's screen reader. `--a11y` gives the
 session a bus of its own instead, so what a screen reader would hear can
 be read, linted and walked, headless, in CI.
 
+## Everything at once
+
+`shotbox check --window RE -- COMMAND` starts a program in a session of
+its own and says, in one report, what the lint, contrast and Tab walk
+below find wrong in that window:
+
+```
+$ shotbox check --window Calculator -- gnome-calculator
+5 problems: 3 name, 1 contrast, 1 focus
+name      list "" [focusable] @12,96 336x220: focusable list with no name
+...
+focus     text "" [focusable, focused, editable] @12,40 336x34: focus not shown: 52 pixels changed, 360 needed
+9 not measured, 3 not reached
+```
+
+With no COMMAND, it checks a window of the session it's run in, which
+needs `--a11y`, as it is now: after a script has opened a dialog, say, or
+with `shotbox --session NAME check`. The window gets the focus, and the
+walk moves it. RE has to match one window: only one can be measured and
+walked at a time.
+
+- **It exits** 0 with nothing wrong, 1 with a problem, and 2 if a check
+  couldn't be done, or not wholly: a program that didn't answer or has
+  no accessible window, no text or icon that could be measured, a walk
+  that isn't round in `--max` presses (100), a window behind a modal
+  window, which has the keys. The rest is still said. `--json`
+  exits the same.
+- **What doesn't fail is counted** on the last line: what couldn't be
+  measured, what's behind a dialog, controls Tab didn't reach. `--json`
+  has each thing contrast didn't measure, and why.
+- **`--known FILE`** lists problems that don't fail, under a comment
+  saying why, which each needs:
+
+  ```
+  # Flat by design: it shows its edge as the pointer's on it.
+  contrast: ^button "Back".*: edge
+
+  # The toolkit names no scroll pane.
+  name: focusable scroll pane with no name
+  ```
+
+  Each is `name:`, `contrast:` or `focus:` and a regex, looked for in the
+  problem after the node's path or its line in the tree, as `--ignore`'s
+  is. `^button "Back"` leaves `toggle button "Back"` alone. (A button is
+  `push button` to a libatspi before 2.54.) A blank line ends what a
+  comment is over. One list can serve several programs or looks, so one
+  that matched nothing is only counted.
+- **`--skip name|contrast|focus`** leaves a check out; `--edges` is
+  contrast's, `--key` and `--max` the walk's.
+
+It checks one window as it's drawn: dark, light and high contrast are a
+run each (`--dark`, `--high-contrast`).
+
 ## Commands
 
 Inside a session with `--a11y`:
@@ -33,13 +86,14 @@ Inside a session with `--a11y`:
   down and DX right (negative, up and left): a list by itself or by a
   row still in view (one scrolled out of it is refused, as `click`
   refuses it).
-- **`shotbox a11y contrast [--window RE] [--passes] [--strict]`** measures the contrast of
+- **`shotbox a11y contrast [--window RE] [--passes] [--strict] [--save DIR | --from DIR]`** measures the contrast of
   what each node draws against its background, and fails, a line each:
   `PATH: text 2.51:1, #a0a0a0 on #fafafb (at least 4.5)`; with `--passes`,
   what passes too: `PATH: text passes at 12.23:1, #323236 on #fafafb (at
   least 4.5)`; with `--strict`, what it couldn't measure fails too.
-  What's behind a modal dialog is said apart, and doesn't fail.
-  [Contrast](#contrast).
+  What's behind a modal dialog is said apart, and doesn't fail. `--save`
+  keeps the tree and pictures it measured; `--from` measures them again,
+  with no session. [Contrast](#contrast).
 - **`shotbox a11y speak [--keys KEY...] [--max 50] [--window RE]`**
   starts Orca in the session, presses Tab until the focus comes round
   (or the keys, in turn), and prints what Orca said after each press,
@@ -252,7 +306,9 @@ With `--json`, a window has its program's `pid` and `toolkit`
 `pid` and `quiet`. What the lint reads of a node is there too, where
 it isn't the default: `"drawn": false` for one that's showing but has
 no size (GTK 3's notebook tab, with its tabs hidden), or that went as
-it was read, and for a node in
+it was read; `"made_up": true` for a picture in a web page with no
+`alt`, whose name is Chromium's own (`To get missing image descriptions,
+open the context menu.`), which the lint takes for none; and for a node in
 a web page it could find wrong, its `dom` and `text` ([Web
 nodes](#web-nodes)).
 
@@ -320,7 +376,8 @@ node that takes the focus and has no name of its own is named by what
 labels it (a labelled-by relation, as GTK 3 has between a field and its
 mnemonic label), as a screen reader says it, in the tree too. A node
 that says it has no size (GTK 3's -1 by -1, for a notebook's tab with
-its tabs hidden) isn't drawn, and isn't linted:
+its tabs hidden) isn't drawn, and isn't linted, but in a web page it is,
+as Firefox says that of a control that has no size:
 
 | A node with no name that's | Why it's a problem |
 |---|---|
@@ -409,9 +466,20 @@ lack the keyboard (`shotbox focus` gives it). It stops:
   nothing else on screen is sensitive and focusable, but for containers,
   it's a cycle of one, exit 0; otherwise a trap, exit 1. A window whose
   only other focusable nodes are ones Tab can't reach (a header bar's
-  buttons, say) counts as a trap too;
+  buttons, say) counts as a trap too. A browser's controls and its page
+  each have a focus, and Playwright's Firefox can leave both marked
+  as Tab goes into the page, the keys still going to its toolbar, or as
+  it goes into an iframe: the walk then gives the other one the focus
+  (`grab_focus`), and presses once more if both stay marked in an iframe,
+  so an iframe that is a stop itself, as it scrolls, isn't listed. Start
+  in the page there: from its address bar, once a script has put the
+  focus on the page's first control, it marks nothing in the page, and
+  the walk is stuck;
 - when a press leaves no node with the focus, exit 1;
 - after `--max` presses, exit 1.
+
+A window behind a modal window of its program isn't walked, as the keys
+go to the modal one: it fails, naming it.
 
 A text view one writes in (editable, multi-line) takes Tab for itself
 and types a tab, as it should: what WCAG asks is that something gets
@@ -660,7 +728,11 @@ and later's, whose text is measured where it's found
   what it draws. The color most of its bounds are is the background, and the
   third pixel in order of contrast against it is the text: an
   antialiased glyph's core reaches its color, though a thin stroke
-  seldom draws three pixels of one color. At least 4.5:1 (`--text`).
+  seldom draws three pixels of one color. An underline or strikethrough
+  is in that box too, so one drawn in a color of its own
+  (`text-decoration-color`), with more contrast than the glyphs and 3
+  pixels or more of it, is taken for the text's: faint text can pass
+  under a darker underline. At least 4.5:1 (`--text`).
   Large text, 18pt or 14pt bold, is found by its font, run by run, as
   GTK and Chromium say it, all of it large (GTK 4 says sizes in whole
   pixels, rounded down, so 14pt, 18.67px, said as 18, is taken as up to
@@ -712,7 +784,8 @@ and later's, whose text is measured where it's found
   text, and what WCAG asks of it, its parts against what's round them,
   isn't anything in its own box: it's left out, and so is GTK 3's
   switch, which it calls a toggle button. Its label, if it has one, is
-  measured as text.
+  measured as text. A text view with nothing in it is left out too: it
+  doesn't draw its name.
 - A node that can't be placed fails ("not measured"), and so does text
   whose bounds on the screen are one color ("not seen"): text the color
   of its background, and a control, text or icon, of one color. For a
@@ -806,7 +879,21 @@ measured, though the first picture caught it blinked off. A control or
 image is judged the same way (`graphics changing: …`). Blinked off,
 text is the color of its background, 1:1, but only while its node is
 where it was: text that's moved, scrolling by, isn't blank where it
-was first seen. A ratio that changes by less than 0.05 is a level's
+was first seen. Where anything measured or not drawn (text not seen or
+too small to measure, or an edge of 1.00:1) has moved since it was read,
+the whole window is looked at once more. What held still in the first
+look keeps what was said of it; what moved, or is new, is judged by the
+second once it holds still, so a node measured on a neighbor's pixels
+in the first look gets its own contrast. What the second couldn't
+settle, as it moved again, has gone or is partly out of view, keeps any
+ratio the first measured (and any failure the second measured); what
+the first didn't see drawn isn't passed on a second look that moved
+again, and is a note,
+`PATH: text not measured, couldn't tell: it moved while it was looked
+at`. After a look of 20 s or more there isn't another, and the note says
+so. A program that doesn't answer where a node is now says nothing of
+its moving, so that's taken to have held still. A ratio that changes by
+less than 0.05 is a level's
 flicker, and hasn't. A caret blinks only in what's being edited, which
 isn't measured. A check with anything to measure takes at least 1.85
 s, then: up to that much more where measuring took less, as on a GTK 3
@@ -852,14 +939,78 @@ counts. libadwaita 1.5 names its dialogs nothing, so one is said by
 the first name in it: its title, if it shows one.
 
 The exit status is 1 if anything failed, 0 if what was measured passed, and 2 if
-nothing was measured at all and GTK 4's was left out: a window on GTK
-4.14 or later none of whose text was found, `shotbox: nothing measured:
-...` (text too small to measure, alone, doesn't fail). With `--json` it's 0
+nothing was measured at all and something was left out, `shotbox:
+nothing measured: ...`: a window on GTK 4.14 or later none of whose text
+was found, or one whose text all moved while it was looked at
+(text too small to measure, alone, doesn't fail). With `--json` it's 0
 with failures, which the lines say, and 2 when nothing was measured,
 with `--strict` too. It's 2 as well, `shotbox: not all checked`, if a
 program didn't answer, as for `lint`.
 `Screen.contrast()` raises then, and MCP's `check_contrast` says so as
 an error.
+
+### From a saved run
+
+`--save DIR` writes what a live run measured to the directory DIR, and
+`--from DIR` measures it again, with no session, display, accessibility
+bus or PyGObject (ImageMagick reads the pictures): the same lines, JSON and exit status, other
+options alike (`--passes`, `--ignore`, `--strict`, the ratios), 2 for a
+program the live run said didn't answer. That's for a test that holds a
+page or window to its contrast without running it each time, or a
+failure kept to look at again. DIR is made if it isn't there, and
+refused if it isn't empty, so one run's files can't be read with
+another's. `--from` takes no `--window` or `--save`.
+
+DIR holds `tree.json`, the tree as `a11y tree --json` has it ([Reading
+the tree](#reading-the-tree)), with what contrast read live of each
+node, only where it isn't the default: a window's `toolkit` and its
+`window` bounds; `"showing": false` for a web node scrolled out of view; a web node's `contents`, its text, or for a field
+only `"filled": true`; the `runs` of a web node's own text, each with
+its `run`, `look` (its text attributes) and `bounds`; GTK 3's `switch`
+and own `color`; `large` text; `shut_by`, the name of a modal window
+shutting a window off; `"drawn": false` and `moved` (since it was
+read); its `id`, the same in both looks; and `dom` and `text` for each
+node that could be said. `second` holds the second look, if there was
+one, as a directory like this one. Then
+`pictures.json`, which names the PNGs: `picture.png`, the screen as
+first pictured, and each sample after it (`samples`, each with the
+`x` and `y` it's from), and each control not seen with the pointer
+over it, only its box (`hovers`). A file that isn't one of these, or a
+sample that doesn't hold all that's measured, is said, exit 2.
+
+No JSON file but `fields.json` (below) has what's typed in a field (an
+entry's, a text area's), not even the tree. The pictures are
+screenshots, as `shoot`'s are, and show it: keep a saved run where you
+would a screenshot of the same window. A rich
+editor's text (a contenteditable's) is its nodes' names, as in any
+tree `a11y tree` reads, so it's in `tree.json` too.
+
+GTK 4 4.14 and later's text is found where it's drawn by drawing its
+name in its font ([below](#gtk-4s-positions)), which needs the
+program's fonts and GTK's layout. So for a GTK 4 window DIR also holds
+what that search read of the tree and drew, as the live run asked for
+it, by each node's path: `gtk4.json` (each node's extents in its
+parent's, whether it has one child and no actions, as a stack's page,
+the node GTK finds at its middle, its font, where GTK lays out its
+text, its layer, what it draws, and when the time given to looking ran
+out, if it did) and
+`shapes.json` (each text drawn, as coverage, a byte a pixel). From them
+GTK 4 is measured as it was live, with no fonts or PyGObject, and with
+`SHOTBOX_TRUST_GTK4_BOUNDS` as the live run had it, whatever `--from`'s
+environment says.
+`fields.json` holds what's typed in a field, which the search reads to
+tell one text from another, and all that tells it: the field's font
+and the shapes its text is drawn as; it's left out where there's
+none. A line can say a field's text, live and from a file alike
+(`the entry "Name", whose text is "..."`). A run saved without
+`gtk4.json`, by shotbox before it kept them, gives each node of a GTK 4
+window that would be measured a note: `PATH: text not measured from a
+file: GTK 4 is measured live only` (or `graphics`, or `edge`); save it
+again. Measured again with the options it was saved with, it says what
+the live run did; with others, if it needs a read or a shape the live
+run didn't make, it says the saved run didn't read it, exit 2: save it
+again, with those options. What's behind a modal dialog is said as it
+was live.
 
 ### GTK 4's positions
 
@@ -1066,7 +1217,10 @@ are; `(partly out of view)`, `(too small to tell where it's drawn)`,
 be)`, for one not found near where most of its siblings are, or none
 with most of them found in one place; `(nothing drawn inside where it's
 found)`, a frame with nothing in it; and `(not looked for, past the 30
-seconds given to looking)`.
+seconds given to looking)`. One all out of view wherever it can be,
+outside its window or a scrolled window it's in, but not in a popover,
+isn't shown, as text there isn't: `graphics not measured: not shown
+(scrolled out of view, or hidden)`, which `--strict` leaves out.
 With `--edges`, a button's, entry's, spin button's or combo box's edge
 is measured, from 4.14.6, where it's found framed exactly: a box its
 size, from where GTK says to as far down and right as its containers'
@@ -1090,7 +1244,9 @@ where another control can be)`, as a flat button whose room reaches a
 framed one its size would be; `(its own edge is faint, and what it's in
 can't be placed)`, a field whose edge is under the ratio, where what's
 round it may draw one (above), but is put off less than it by its own
-padding; `(partly out of view)`, `(too small to tell where it's drawn)`,
+padding; `(partly out of view)`, or, all out of view, `edge not
+measured: not shown (scrolled out of view, or hidden)`, as a graphic is;
+`(too small to tell where it's drawn)`,
 `(too much room round it to find it)`, for more than 250,000 places to
 look; and `(not looked for, past the 30 seconds given to looking)`. A
 padded widget GTK leaves out of the tree, between a container and some

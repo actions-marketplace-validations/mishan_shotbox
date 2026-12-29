@@ -20,8 +20,9 @@ changelog's newest heading; `test/run.sh` fails if they disagree.
    git tag vX.Y.Z && git push origin vX.Y.Z
    ```
 
-4. Once `release.yml` has published it, add the release on GitHub, with
-   the changelog's section for it as its notes:
+4. Once `release.yml` has published it, add the release on GitHub. Its
+   notes are short: what's new by area, what to check when upgrading, and a
+   link to the tag's changelog:
 
    ```
    gh release create vX.Y.Z --verify-tag --title X.Y.Z --notes-file NOTES.md

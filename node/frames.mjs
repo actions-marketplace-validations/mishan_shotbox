@@ -81,7 +81,7 @@ const PIN = (now) =>
 };
 
 /* mulberry32: small, and the same numbers everywhere. */
-const SEED = (seed) =>
+export const SEED = (seed) =>
 {
     let a = seed | 0;
 

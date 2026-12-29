@@ -95,10 +95,13 @@ def transient_for(env, wid):
     return m and m.group(1)
 
 
+def attributes(env, wid):
+    return subprocess.run(["xwininfo", "-id", wid], env=env,
+                          capture_output=True, text=True).stdout
+
+
 def viewable(env, wid):
-    out = subprocess.run(["xwininfo", "-id", wid], env=env,
-                         capture_output=True, text=True).stdout
-    return "Map State: IsViewable" in out
+    return "Map State: IsViewable" in attributes(env, wid)
 
 
 def in_sessions(pid, sids):
@@ -114,13 +117,17 @@ def in_sessions(pid, sids):
 def shown(env, spec=None, sids=()):
     """The viewable windows `spec` asks for (see matcher), or with none,
     every one, as windows() has them, less the 1x1 helpers toolkits often
-    name after the app too; with `sids`, only those of a process in one of
-    those sessions, by their _NET_WM_PID, which GTK 3 and 4 and Qt 5 and
-    6 set with no window manager."""
+    name after the app too, and tooltips and menus (override-redirect)
+    named as a window that isn't one is; with `sids`, only those of
+    a process in one of those sessions, by their _NET_WM_PID, which GTK 3
+    and 4 and Qt 5 and 6 set with no window manager."""
     test = matcher(spec)[0] if spec else lambda name, apps: True
     hits = [w for w in windows(env) if test(w[1], w[6]) and w[2] > 1 and w[3] > 1]
-    return [w for w in hits if viewable(env, w[0])
+    seen = {w[0]: attributes(env, w[0]) for w in hits}
+    hits = [w for w in hits if "Map State: IsViewable" in seen[w[0]]
             and (not sids or in_sessions(window_pid(env, w[0]), sids))]
+    plain = {w[1] for w in hits if "Override Redirect State: no" in seen[w[0]]}
+    return [w for w in hits if w[1] not in plain or "Override Redirect State: no" in seen[w[0]]]
 
 
 def find_window(env, spec=None, sids=()):
@@ -586,8 +593,14 @@ def source_up(env, wav=False, sound=False):
 
 def display_up(display):
     """Whether the local X display (`:N`) still takes connections."""
+    from .xtest import connect
     m = re.fullmatch(r":(\d+)(\.\d+)?", display)
-    return socket_up(f"/tmp/.X11-unix/X{m[1]}") if m else True
+    if m:
+        try:
+            connect(m[1]).close()
+        except OSError:
+            return False
+    return True
 
 
 def socket_up(path):
@@ -805,6 +818,36 @@ def rgb(path):
     data = subprocess.run([*CONVERT, str(path), "-alpha", "off", "-depth", "8", "rgb:-"],
                           capture_output=True, check=True).stdout
     return w, h, data
+
+
+def kept_name(name):
+    """Whether `name` is one a run keeps a picture by in its directory: a
+    PNG's, not ImageMagick's prefixes ("xc:") or a part of one ("[1x1]")."""
+    return isinstance(name, str) and bool(re.fullmatch(r"[\w.-]+\.png", name)) and name != ".png"
+
+
+def kept_png(path, size=None):
+    """The PNG a run kept at `path`, as (width, height, RGB bytes), its size
+    asked first and held to `size`, so a small file can't say it's huge;
+    None if it isn't one. OSError if ImageMagick can't be run."""
+    path = f"png:{path}"
+    got = subprocess.run(["identify", "-ping", "-format", "%w %h", path], capture_output=True,
+                         text=True)
+    try:
+        w, h = map(int, got.stdout.split())
+    except ValueError:
+        return None
+    if got.returncode or size and (w, h) != tuple(size):
+        return None
+    # The size again from what's decoded, which the file can have changed
+    # under since it was asked.
+    data = subprocess.run([*CONVERT, path, "-alpha", "off", "-depth", "8", "+set", "comment", "ppm:-"],
+                          capture_output=True)
+    try:
+        got = ppm(data.stdout) if not data.returncode else None
+    except ValueError:
+        return None
+    return got if got and got[:2] == (w, h) and len(got[2]) == w * h * 3 else None
 
 
 def box_of(geometry):

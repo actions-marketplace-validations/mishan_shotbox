@@ -98,7 +98,8 @@ too, through the same `Xft.dpi`, though that's untested.
 - No input method: dead keys and composing, and CJK input, can't be
   tested.
 - No keypad or media keys among the keys `shotbox key` can press.
-- The pointer warps to where it's sent; `drag` moves in 10 steps. There's
+- The pointer warps to where it's sent; `drag` moves in 10
+  steps, a third of a second in all. There's
   no touch, tablet or touchpad gesture, and `scroll` sends wheel clicks,
   not smooth scrolling.
 

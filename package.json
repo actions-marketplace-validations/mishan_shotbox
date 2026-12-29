@@ -1,24 +1,31 @@
 {
   "name": "shotbox",
-  "version": "0.12.0",
-  "description": "Node and Playwright helpers for shotbox: mutated() for shotbox mutate's browser tests, Chromium options for its accessibility checks, and screenshots and recordings that come out the same each run (a sealed browser environment, a static server, frame-by-frame recordings, captions, GIFs, page errors). The shotbox command itself is on PyPI.",
-  "keywords": ["screenshots", "playwright", "visual-regression", "testing", "accessibility", "a11y", "wcag", "recording", "gif", "reproducible", "mutation-testing"],
+  "version": "0.13.0",
+  "description": "Checks for web pages with Playwright: layout faults at every width and theme, what a tap really does, a before-and-after page of every screen, and recordings that come out the same each run. Works beside the shotbox command, which is on PyPI.",
+  "keywords": ["screenshots", "playwright", "visual-regression", "testing", "accessibility", "a11y", "wcag", "layout", "responsive", "recording", "gif", "reproducible", "mutation-testing"],
   "type": "module",
   "exports": {
     ".": "./node/index.mjs",
     "./a11y": "./node/a11y.mjs",
     "./serve": "./node/serve.mjs",
+    "./before-after": "./node/before-after.mjs",
     "./check": "./node/check.mjs",
     "./dress": "./node/dress.mjs",
     "./errors": "./node/errors.mjs",
     "./film": "./node/film.mjs",
+    "./flows": "./node/flows.mjs",
     "./frames": "./node/frames.mjs",
     "./gif": "./node/gif.mjs",
     "./launch": "./node/launch.mjs",
+    "./layout": "./node/layout.mjs",
     "./mutate": "./node/mutate.mjs",
-    "./sealed": "./node/sealed.mjs"
+    "./sealed": "./node/sealed.mjs",
+    "./shoot": "./node/shoot.mjs",
+    "./spots": "./node/spots.mjs",
+    "./sweep": "./node/sweep.mjs",
+    "./taps": "./node/taps.mjs"
   },
-  "bin": { "shotbox-serve": "node/serve.mjs" },
+  "bin": { "shotbox-serve": "node/serve.mjs", "shotbox-flows": "node/flows-cli.mjs" },
   "files": ["node"],
   "repository": { "type": "git", "url": "git+https://github.com/mishan/shotbox.git" },
   "homepage": "https://github.com/mishan/shotbox/blob/main/docs/node.md",
@@ -31,9 +38,19 @@
     "types": "tsc",
     "prepublishOnly": "tsc"
   },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.1.5",
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": { "axe-core": "^4.10.0" },
+  "peerDependenciesMeta": { "axe-core": { "optional": true } },
   "devDependencies": {
     "@types/node": "22.20.4",
+    "axe-core": "4.14.1",
+    "fast-check": "4.11.1",
     "playwright": "1.63.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
     "typescript": "5.9.3"
   }
 }

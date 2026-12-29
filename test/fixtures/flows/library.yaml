@@ -1,0 +1,81 @@
+# A made-up library's holds, with every key of the format.
+title: "Holds: flows and screens"
+about: |
+  A reader finds a book and places a hold. A librarian may have to approve it.
+
+  See [[waiting]] for what happens meanwhile.
+pictures:
+  phone: {width: 390, theme: light, textSize: 100}
+  wide: {width: 1280, theme: light, textSize: 100}
+  expect: {widths: [390, 1280], themes: [light, dark]}
+sources:
+  mockup: {strip: "m-", rename: {signin: signed-out, pick: branch}}
+start:
+  - {to: signed-out, say: Open the catalog}
+  - {to: search, say: Open the catalog signed in}
+overview: [search, book, waiting]
+groups:
+  - id: arrive
+    title: Arriving
+    screens:
+      - id: signed-out
+        title: Signed out
+        go:
+          - {to: search, say: Sign in}
+          - {to: signed-out, say: Sign-in is closed, short: Closed, diagram: false}
+      - id: search
+        title: Search
+        go:
+          - {to: book, say: Pick a book}
+          - {to: help, say: Ask how holds work}
+  - id: help
+    title: Help
+    about: Every page of help leads back to [[search]].
+    go:
+      - {to: search, say: Back to searching}
+    screens:
+      - id: help-holds
+        title: How holds work
+      - id: help-phone
+        title: Holds from a phone
+        widths: [390]
+        shot: help-small
+  - id: holding
+    title: Placing a hold
+    screens:
+      - id: book
+        title: A book
+        about: Its copies, and Place a hold.
+        go:
+          - {to: placed, say: Place a hold}
+          - {to: refused, by: system, say: Too many holds already}
+      - id: placed
+        title: Hold placed
+        go:
+          - {to: waiting, by: system, say: A librarian must approve it}
+          - {to: branch, say: Choose where to collect it, inferred: true}
+      - id: waiting
+        title: Waiting for a librarian
+        go:
+          - {to: ready, by: other, say: The librarian approves it}
+          - {to: refused, by: other, say: The librarian turns it down, inferred: true}
+      - id: refused
+        title: Hold refused
+        tone: problem
+        end: "Nothing to press; [[help-holds]] says why"
+      - id: ready
+        title: Ready to collect
+        tone: good
+        end: The reader collects it
+      - id: receipt
+        title: The printed slip
+        noShot: paper, not a screen
+        go:
+          - {to: ready, say: Show it at the desk}
+      - id: branch
+        title: Choose a branch
+        source: mockup
+        go:
+          - {to: receipt, say: Print the slip}
+questions:
+  - Should [[refused]] offer a waiting list?

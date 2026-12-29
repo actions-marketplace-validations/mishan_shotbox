@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04]
-        part: [core, input, a11y, a11y-2, record, browser, mutate]
+        part: [core, input, a11y, a11y-2, record, targets, walk, replay, taps, browser, before-after, before-after-pages, mutate]
         include:
           - {os: ubuntu-26.04, part: a11y}
           - {os: ubuntu-26.04, part: a11y-2}
@@ -75,6 +75,15 @@ jobs:
           mkdir -p ~/apt/partial
           # For every apt-get, so Playwright's install-deps below is kept too.
           echo "Dir::Cache::Archives \"$HOME/apt\";" | sudo tee /etc/apt/apt.conf.d/90cached
+          # The runner's own mirror stalls now and then (the EC2 one has, a
+          # download at a time, for all 10 minutes); GitHub's Azure one
+          # answers, and apt retries a failed fetch. The runners name their
+          # mirrors in apt-mirrors.txt, which ubuntu.sources points to.
+          # Security updates stay on security.ubuntu.com, which a mirror can
+          # list before it holds.
+          sudo sed -Ei 's#http://([a-z0-9-]+\.)*archive\.ubuntu\.com#http://azure.archive.ubuntu.com#' \
+            $(ls /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null)
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80retries
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb xauth dbus-daemon imagemagick x11-utils \
@@ -99,30 +108,33 @@ jobs:
 
       # Playwright, for the helpers that need a browser. The tests skip
       # rather than fail without it, so CI is where they have to run; they
-      # are in the browser and mutate parts alone, so Chromium is fetched
-      # there only, with its packages, and kept until Playwright changes.
+      # are in the taps, browser, before-after, before-after-pages and mutate parts
+      # alone, so Chromium is fetched there only, with its packages, and kept
+      # until Playwright changes.
       - run: npm ci
-      - if: matrix.part == 'browser' || matrix.part == 'mutate'
+      - if: contains('taps browser before-after before-after-pages mutate', matrix.part)
         run: npx playwright install-deps chromium
         timeout-minutes: 10
-      - if: matrix.part == 'browser' || matrix.part == 'mutate'
+      - if: contains('taps browser before-after before-after-pages mutate', matrix.part)
         uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ env.image }}-${{ hashFiles('package-lock.json') }}
-      - if: matrix.part == 'browser' || matrix.part == 'mutate'
+      - if: contains('taps browser before-after before-after-pages mutate', matrix.part)
         run: npx playwright install chromium
 
       - run: test/run.sh
         env:
           SHOTBOX_PART: ${{ matrix.part }}
           SHOTBOX_BROWSER: required
+          SHOTBOX_TIMES: 1
           SHOTBOX_WAYLAND: required
           SHOTBOX_A11Y: required
           SHOTBOX_AUDIO: required
           SHOTBOX_GAMEPAD: required
           SHOTBOX_CLOCK: required
           SHOTBOX_ORCA: required
+          SHOTBOX_CAIRO: required
           SHOTBOX_TEST_FAILED: ${{ runner.temp }}/failed
       - if: failure()
         uses: actions/upload-artifact@v7
@@ -146,6 +158,10 @@ jobs:
           echo "week=$(date +%G-%V)" >> "$GITHUB_ENV"
           mkdir -p ~/apt/partial
           echo "Dir::Cache::Archives \"$HOME/apt\";" | sudo tee /etc/apt/apt.conf.d/90cached
+          # GitHub's Azure mirror, and retries, as for the tests.
+          sudo sed -Ei 's#http://([a-z0-9-]+\.)*archive\.ubuntu\.com#http://azure.archive.ubuntu.com#' \
+            $(ls /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null)
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80retries
       - uses: actions/cache@v6
         with:
           path: ~/apt/*.deb
@@ -193,6 +209,10 @@ jobs:
           echo "week=$(date +%G-%V)" >> "$GITHUB_ENV"
           mkdir -p ~/apt/partial
           echo "Dir::Cache::Archives \"$HOME/apt\";" | sudo tee /etc/apt/apt.conf.d/90cached
+          # GitHub's Azure mirror, and retries, as for the tests.
+          sudo sed -Ei 's#http://([a-z0-9-]+\.)*archive\.ubuntu\.com#http://azure.archive.ubuntu.com#' \
+            $(ls /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null)
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80retries
       - uses: actions/cache@v6
         with:
           path: ~/apt/*.deb
@@ -225,6 +245,10 @@ jobs:
       - name: Install what shotbox runs
         timeout-minutes: 10
         run: |
+          # GitHub's Azure mirror, and retries, as for the tests.
+          sudo sed -Ei 's#http://([a-z0-9-]+\.)*archive\.ubuntu\.com#http://azure.archive.ubuntu.com#' \
+            $(ls /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null)
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80retries
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             xvfb xauth dbus-daemon imagemagick x11-utils \

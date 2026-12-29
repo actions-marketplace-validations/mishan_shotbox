@@ -36,7 +36,9 @@ with shotbox.Session(size=(1600, 1000), failed="out/chat-failed.png") as s:
   and `until(what,
   test)` for a test of your own; each takes `timeout` (30).
 - Input: `key(*chords, hold=None, state=None)`, `type(text)`, `click(x, y,
-  window=None, button=1, double=False, hold=None, state=None)`, `move`,
+  window=None, button=1, double=False, hold=None, state=None,
+  expect_change=None)` (with `expect_change`, seconds, raising
+  `shotbox.Unchanged` as [`--expect-change`](commands.md#key-type-click-move-scroll-drag-park-and-focus) fails), `move`,
   `scroll(x, y, dy, dx=0, window=None)` (wheel clicks down and right),
   `drag`, `park()`. One X connection, kept. In a session with `gamepads`:
   `pad_press(names, n=1, hold=None, state=None)`, `pad_stick(which, x, y,
@@ -81,7 +83,10 @@ with shotbox.Session(size=(1600, 1000), failed="out/chat-failed.png") as s:
   reach_all=False, ignore=(), document=False)`, the nodes the focus
   lands on, failing as `tabwalk` does (with `visible`, where the focus
   doesn't show; with `reach_all`, on what it never reaches; with
-  `document`, only the web page's, as `--document`); `a11y_lint(window=None,
+  `document`, only the web page's, as `--document`); `check(window, skip=(),
+  known=(), edges=None, key="Tab", most=50, timeout=10)`, `a11y_lint`,
+  `contrast` and a `visible` walk in one dict, as `shotbox check` has it,
+  its bounds on the screen, not in `window`; `a11y_lint(window=None,
   ignore=())`, the nodes with a `problem` (one in a web page with its
   `dom` and `text`: [Web nodes](accessibility.md#web-nodes));
   `contrast(window=None,
@@ -120,6 +125,22 @@ with shotbox.Session(size=(1600, 1000), failed="out/chat-failed.png") as s:
 
 `shotbox.mutate(cmd, targets, ...)` runs `shotbox mutate` and returns
 its report: [Mutation testing](mutate.md#verdicts).
+
+`shotbox.flicker.watch(frames, size, seconds, taken=None, tile=16,
+brief=0.1, times=8, fuzz=6.0, ignore=(), save=None)`, after `import
+shotbox.flicker`, is `shotbox flicker` on frames you give it, with no
+session: `frames`, in order, each `(at, rgb)`, its
+time in seconds from the watch's start and its pixels, `size`'s width
+times height times 3 bytes (a generator is read a frame at a time); a
+frame the same as the one before is dropped, as a picture that didn't
+change. `ignore` takes boxes as `(width, height, x, y)`, and `save` a
+directory for `--save`'s sheets. It returns
+`(found, taken, changed)`, as `Screen.flicker()` does: each found a dict,
+its `kind` (`flicker` or `flash`), `box`, `at`, `changes`, `every` and
+`looks`; how many pictures were taken (`taken`, by default how many
+frames); and how many were kept. What isn't one of these, or frames
+whose times don't increase, or go past `seconds` before the last, raise
+`ValueError`. [flicker](commands.md#flicker) has what each rule finds.
 
 Installed, `import shotbox` just works. With a checkout, put its root on
 `PYTHONPATH` (`--pass PYTHONPATH` to let it

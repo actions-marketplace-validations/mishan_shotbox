@@ -24,12 +24,34 @@ if [ -n "${SHOTBOX_LINES-}" ]; then
   echo "$l" | grep -qx '[0-9][0-9]*-[0-9][0-9]*' && [ "${l%-*}" -le "${l#*-}" ] \
     || { echo "SHOTBOX_LINES is FROM-TO, not $l" >&2; exit 2; }
   # A range with no test in it would pass, as one mistyped would: a test
-  # is an ok or fail, or a browser() run, past the setup that defines them.
+  # is an ok or fail, or a browser() or suite() run, past the setup that defines them.
   awk -v a="${l%-*}" -v b="${l#*-}" '/^#: part / { parted = 1 }
-    parted && NR >= a + 0 && NR <= b + 0 && /(^|[ ;&|{(])(ok|fail|browser) [a-z"]/ { t = 1 }
+    parted && NR >= a + 0 && NR <= b + 0 && /(^|[ ;&|{(])(ok|fail|browser|suite) [a-z"]/ { t = 1 }
     END { exit !t }' "$0" || { echo "SHOTBOX_LINES: no test in lines $l" >&2; exit 2; }
   exec sh -c "$(awk -v a="${l%-*}" -v b="${l#*-}" '/^#: part / { parted = 1 }
     /^#: end$/ { ended = 1 } !parted || ended || NR >= a + 0 && NR <= b + 0' "$0")" "$0"
+fi
+# SHOTBOX_LANES=1 runs each part, those in a browser first, in three lanes at
+# once, then those that time what's on the screen, each alone. Two walks in
+# Chrome at once lose what's typed, so targets, walk and replay share a lane.
+if [ -n "${SHOTBOX_LANES-}" ]; then
+  unset SHOTBOX_LANES
+  logs=$(mktemp -d)
+  trap 'rm -rf "$logs"' EXIT
+  lane() {
+    for p; do
+      # A shell's background job, and what it starts, is deaf to SIGINT.
+      SHOTBOX_PART=$p env --default-signal=INT,QUIT sh "$0" > "$logs/$p" 2>&1 || : > "$logs/$p.failed"
+      echo "== $p"; cat "$logs/$p"
+    done
+  }
+  lane targets walk replay & lane taps browser & lane before-after before-after-pages mutate &
+  wait
+  lane core input a11y a11y-2 record
+  failed=$(cd "$logs" && ls | sed -n 's/\.failed$//p' | tr '\n' ' ')
+  echo
+  [ -z "$failed" ] && echo "all parts passed" || { echo "failed: $failed"; exit 1; }
+  exit
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 sb=$here/../bin/shotbox
@@ -46,6 +68,14 @@ keep() {
     { cp -R "$tmp"/. "$kept" 2>/dev/null || :; printf '%s\n' "$1" > "$kept/FAILED"; }) || :
 }
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); keep "$1"; }
+# A Python test file, NAME, with what it's to be given: it counts its own.
+suite() {
+  set +e; python3 "$here/$1.py" ${2-} > "$tmp/$1.log" 2>&1; st=$?; set -e
+  cat "$tmp/$1.log"
+  fails=$((fails + $(grep -c '^FAIL' "$tmp/$1.log" || true)))
+  [ $st = 0 ] || grep -q "^FAIL" "$tmp/$1.log" || fail "$1.py: status $st"
+  [ "${SHOTBOX_BROWSER-}" != required ] || ! grep -q "NOT RUN" "$tmp/$1.log" || fail "$1.py skipped"
+}
 esc=$(printf '\033')
 audio() { command -v pipewire >/dev/null && command -v wireplumber >/dev/null && command -v pactl >/dev/null; }
 atspi() { python3 -c 'import gi; gi.require_version("Adw", "1"); gi.require_version("Atspi", "2.0")' 2>/dev/null \
@@ -75,6 +105,12 @@ browser() {
 }
 
 #: part core
+# A part that CI or SHOTBOX_LANES doesn't name is one that never runs there.
+parts=$(sed -n 's/^#: part //p' "$0" | sort -u | tr '\n' ' ')
+lanes=$(grep -oE '\blane [a-z][a-z0-9 -]*' "$0" | sed 's/^lane //' | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')
+ci=$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$here/../.github/workflows/ci.yml" | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')
+[ "$parts" = "$lanes" ] && [ "$parts" = "$ci" ] && ok "each part is run by CI and by SHOTBOX_LANES" \
+  || fail "parts: $parts; lanes: $lanes; CI: $ci"
 # One version: the Python package's, the Node package's and its lockfile's,
 # the MCP registry's entry, and the changelog's newest release.
 root=$here/..
@@ -116,13 +152,26 @@ sys.exit(bool(bad))
 PY
 
 # The session: none of ours gets in, and it cleans up after itself.
+sessions=$(python3 -c "import tempfile; print(tempfile.gettempdir())")/shotbox-
 out=$(DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 SSH_AUTH_SOCK=/nope SECRET=x \
   "$sb" run -- sh -c 'echo "D=$DISPLAY W=${WAYLAND_DISPLAY-} S=${SSH_AUTH_SOCK-} X=${SECRET-} H=$HOME"')
 case $out in
-  *"W= S= X= H=/tmp/shotbox-"*) ok "the environment is rebuilt, not inherited" ;;
+  *"W= S= X= H=$sessions"*) ok "the environment is rebuilt, not inherited" ;;
   *) fail "the environment leaked: $out" ;;
 esac
 case $out in D=:0*) fail "DISPLAY is ours" ;; *) ok "a display of its own" ;; esac
+# An unknown option names the likely one, a subcommand's own too, and none
+# where nothing's like it.
+near() { want=$1; shift; set +e; "$sb" "$@" > /dev/null 2> "$tmp/err"; st=$?; set -e
+  [ $st = 2 ] && [ "$(tail -n 1 "$tmp/err")" = "$want" ] && ok "unknown option: $want" \
+    || fail "unknown option ($st), not [$want]: $(tail -n 1 "$tmp/err")"; }
+near "shotbox start: error: unrecognized arguments: --size 800x700 (did you mean --screen?)" start --size 800x700
+near "shotbox shoot: error: unrecognized arguments: --geometry=9x9 --windwo (did you mean --screen, --window?)" \
+  shoot "$tmp/x.png" --geometry=9x9 --windwo -- true
+near "shotbox a11y tabwalk: error: unrecognized arguments: --visble (did you mean --visible?)" a11y tabwalk --visble
+near "shotbox wait: error: unrecognized arguments: --timeot=3 (did you mean --timeout?)" wait window x --timeot=3
+near "shotbox exec: error: unrecognized arguments: --size 9x9" exec --size 9x9 -- true
+near "shotbox run: error: unrecognized arguments: --font x" run --font x -- true
 # A TMPDIR too long for the session's sockets, said before anything starts.
 long=$tmp/$(printf 'x%.0s' $(seq 45)); mkdir "$long"
 set +e; TMPDIR=$long "$sb" run -- true 2> "$tmp/err"; st=$?; set -e
@@ -177,6 +226,36 @@ if bwrap --dev-bind / / true 2>/dev/null && [ -n "$(sh -c "$look")" ]; then
     rmdir "$hid"
     [ $st != 0 ] && grep -q "programs in the session don't see" "$tmp/err" \
       && ok "a program run from where it's hidden, refused" || fail "hidden cwd: $st $(cat "$tmp/err")"
+  fi
+fi
+# What stops a session is what doctor finds: a machine whose X sockets' dir
+# can't be written in, as WSL's, where only X's abstract sockets are left;
+# one with no /dev/input, which can still have a sandbox; and one where
+# bubblewrap runs, but can't make ours.
+if bwrap --dev-bind / / --dev /dev --remount-ro /dev bwrap --dev-bind / / true 2>/dev/null; then
+  mkdir "$tmp/sockets" "$tmp/part"
+  noX() { bwrap --dev-bind / / --ro-bind "$tmp/sockets" /tmp/.X11-unix "$@"; }
+  says='needs an X socket in /tmp/.X11-unix, which can.t be written in'
+  noX "$sb" run -- sh -c "'$sb' click 5 5 && xprop -root" > "$tmp/root" 2> "$tmp/err" || true
+  set +e; TMPDIR=$tmp/empty noX "$sb" run --net loopback -- true 2> "$tmp/err2"; st=$?; set -e
+  noX "$sb" doctor > "$tmp/out" || true
+  grep -q _XSETTINGS "$tmp/root" && [ $st != 0 ] && grep -q "^shotbox: $says" "$tmp/err2" \
+    && [ -z "$(ls -A "$tmp/empty")" ] && grep -qx "ok    X11" "$tmp/out" && grep -q "^no    --net on X11: $says" "$tmp/out" \
+    && ok "an X sockets' dir that can't be written in: a session all the same, but with --net, said" \
+    || fail "X sockets' dir (--net $st): $(cat "$tmp/err" "$tmp/err2" "$tmp/out")"
+  sealed='import shotbox
+with shotbox.Session(display=False) as s: print(s._sandboxed)'
+  noinput() { bwrap --dev-bind / / --dev /dev --remount-ro /dev env PYTHONPATH="$here/.." "$@"; }
+  noinput "$sb" doctor > "$tmp/out" || true
+  in=$(noinput python3 -c "$sealed" 2> "$tmp/err" || true)
+  [ "$in" = True ] && grep -qx "ok    sandbox" "$tmp/out" && ok "a sandbox with no /dev/input" \
+    || fail "no /dev/input: sandboxed [$in], $(grep sandbox "$tmp/out"): $(cat "$tmp/err")"
+  if [ -d /run/dbus ]; then   # which a sandbox hides with a tmpfs
+    printf '#!/bin/sh\ncase $* in *--tmpfs*) echo "no tmpfs" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
+      "$(command -v bwrap)" > "$tmp/part/bwrap"; chmod +x "$tmp/part/bwrap"
+    PATH=$tmp/part:$PATH "$sb" doctor > "$tmp/out" || true
+    grep -q "^no    sandbox: it can't make one here .*: no tmpfs" "$tmp/out" \
+      && ok "doctor: a sandbox that can't be made as a session's is" || fail "doctor: $(grep sandbox "$tmp/out")"
   fi
 fi
 # The machine's system bus and printers only with --machine-bus: by default
@@ -252,6 +331,11 @@ sys.exit(not (u['programs']['peak'] > 300 * 2**20 and u['session']['peak'] > 0
               and u['programs']['how'].split(',')[0] in ('cgroup', 'sampled')))" \
   && grep -q "^shotbox: used, over " "$tmp/err" && ok "--usage: a program's peak memory, and the session's own" \
   || fail "--usage: $(cat "$tmp/err" "$tmp/used.json")"
+# --usage's slice: under the one shotbox was started in, capped by it.
+set +e; python3 "$here/usage_test.py" > "$tmp/usage.log" 2>&1; st=$?; set -e
+cat "$tmp/usage.log"
+fails=$((fails + $(grep -c '^FAIL' "$tmp/usage.log" || true)))
+[ $st = 0 ] || grep -q "^FAIL" "$tmp/usage.log" || fail "usage_test.py: status $st"
 scratch=$("$sb" run -- sh -c 'echo $SHOTBOX_SCRATCH')
 [ ! -e "$scratch" ] && ok "the scratch dir is removed" || fail "left $scratch behind"
 set +e; "$sb" run -- sh -c 'exit 7'; st=$?; set -e
@@ -262,7 +346,7 @@ out=$(DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 SECRET=x \
 set +e; "$sb" exec -- sh -c 'exit 5'; st=$?; "$sb" exec --wayland -- true 2>/dev/null; st2=$?
 "$sb" exec -- "$sb" capture "$tmp/none.png" 2> "$tmp/err"; st3=$?; set -e
 case $out in
-  "D= W= X= H=/tmp/shotbox-"*) [ $st = 5 ] && [ $st2 = 2 ] && [ $st3 != 0 ] \
+  "D= W= X= H=$sessions"*) [ $st = 5 ] && [ $st2 = 2 ] && [ $st3 != 0 ] \
     && grep -q "this session has no display" "$tmp/err" \
     && "$sb" exec -- "$sb" wait file /etc/hostname --timeout 5 \
     && ok "exec: sealed with no display, its command's status; display options and commands refused, a file waited for" \
@@ -606,6 +690,16 @@ full=$(identify -format %wx%h "$tmp/full.png"); cells=$(identify -format %wx%h "
   || { fail "term --shoot --redact"; cat "$tmp/tred2.err"; }
 set +e; "$sb" term --env A=b -- true 2>/dev/null; st=$?; set -e
 [ $st = 2 ] && ok "term takes session options only with --shoot" || fail "term --env: status $st"
+# TERM is the terminal's own, whatever shotbox was started from, but for one
+# asked for with --env.
+terms() { log=$1; shift
+  TERM=screen "$sb" term --shoot "$tmp/kind.png" --size 40x4 --log "$log" --when 'T=.*\.' "$@" -- \
+    sh -c 'echo "T=$TERM."' >/dev/null; grep -ao 'T=[a-z0-9-]*\.' "$log" || true; }
+own=$(terms "$tmp/kind.log"); set=$(terms "$tmp/kind2.log" --env TERM=linux)
+passed=$(terms "$tmp/kind3.log" --pass TERM)
+[ "$own" = T=xterm-256color. ] && [ "$set" = T=linux. ] && [ "$passed" = T=screen. ] \
+  && ok "term: TERM is its terminal's, but with --env or --pass" \
+  || fail "term: TERM [$own], with --env TERM=linux [$set], with --pass TERM [$passed]"
 # The session options reach the session term --shoot starts: only loopback
 # on its network, what it used written, and the machine's devices seen with
 # --no-sandbox.
@@ -835,6 +929,23 @@ cat "$tmp/lint.log"
 fails=$((fails + $(grep -c '^FAIL' "$tmp/lint.log" || true)))
 [ $st = 0 ] || grep -q "^FAIL" "$tmp/lint.log" || fail "lint_test.py: status $st"
 
+# flicker.watch() and --from, on frames made by hand at exact times: no display.
+set +e; python3 "$here/flicker_test.py" "$sb" > "$tmp/flickerf.log" 2>&1; st=$?; set -e
+cat "$tmp/flickerf.log"
+fails=$((fails + $(grep -c '^FAIL' "$tmp/flickerf.log" || true)))
+[ $st = 0 ] || grep -q "^FAIL" "$tmp/flickerf.log" || fail "flicker_test.py: status $st"
+
+# a11y contrast --from, on trees and pictures made by hand: no display or bus;
+# GTK 4's windows, as its search reads and draws them.
+set +e; python3 "$here/contrast_test.py" "$sb" > "$tmp/contrastf.log" 2>&1; st=$?; set -e
+cat "$tmp/contrastf.log"
+fails=$((fails + $(grep -c '^FAIL' "$tmp/contrastf.log" || true)))
+[ $st = 0 ] || grep -q "^FAIL" "$tmp/contrastf.log" || fail "contrast_test.py: status $st"
+set +e; python3 "$here/contrast_gtk4_test.py" "$sb" > "$tmp/contrast4f.log" 2>&1; st=$?; set -e
+cat "$tmp/contrast4f.log"
+fails=$((fails + $(grep -c '^FAIL' "$tmp/contrast4f.log" || true)))
+[ $st = 0 ] || grep -q "^FAIL" "$tmp/contrast4f.log" || fail "contrast_gtk4_test.py: status $st"
+
 # shotbox mutate's targets and verdicts.
 set +e; python3 "$here/mutate_test.py" > "$tmp/mutate.log" 2>&1; st=$?; set -e
 cat "$tmp/mutate.log"
@@ -963,30 +1074,19 @@ for c in "silent:never called mutated()" "unseen:didn't both find button \"Two\"
 done
 
 #: part input
-# flicker: a square switching green and black every 30 ms flickers, at
-# that; one that blinks every half second, as a caret does, doesn't; one
-# black for 40 ms, once a second, flashed; one black between frames of a
-# scene, the same or moved on each time (bzflag's strip), or a band of
-# three columns at a tile's edge doing that beside still text, or one,
-# flickers, said in the band's own colors, and so does a strip whose black
-# is a dark gray with noise in it, one with something passing through most
-# of its tile, one beside a scene moving on all along, and one over plain
-# gray beside a square changing, two grays 6% apart, and stripes
-# swapping, each the other moved across, not scrolling; an X flashing
-# white flashes; and a still window, a moving square, slowly or through
-# a tile in a picture or stepping past tiles to a sliver of it at the
-# edge, text scrolling past, close, by halves of a pixel, or spaced, a
-# listing's lines, or pages of them between blanks, a line's steps
-# crawling, an edge between two
-# faces 8% apart sweeping past, two poles alike crossing, a line missing
-# for a picture or a step of it a row lower, and a terminal's page drawn
-# anew, its caret gone with it, none; and a panel with a word in it flashing
-# white, beside a caret and a spinner, flashes. Each one's sheet is in
-# --save's directory, named in its line by what it is, of a size to see,
-# and nothing else is; the flash's three pictures, one above another, a
-# border above and below each; and without --save, none is said.
+# flicker, live, on what only a live watch shows: a square switching green
+# and black every 30 ms, which flickers; one black for 40 ms once a
+# second, a flash; GTK's own entry, its caret blinking, which is neither;
+# text scrolling past, drawn every 16 ms; and an X of strokes flashing
+# white for 40 ms, drawn every 10 ms, which the capture must keep up
+# with. The rest of what flicker tells apart is drawn offline, at exact
+# times, in test/flicker_test.py. Each one's sheet is in --save's
+# directory, named in its line by what it is, of a size to see, and
+# nothing else is; the flash's three pictures, one above another, a
+# border above and below each. And --from what --frames kept says what
+# the live watch did, outside the session.
 sheets() {
-  [ -d "$1" ] || { echo "$2" | grep -q '^fl.*, from [0-9.]*s$' && ! echo "$2" | grep -q "shown in"; return; }
+  [ -d "$1" ] || return 1
   echo "$2" | sed -n 's/^\(fl[a-z]*\): \([^,]*\),.*, shown in \(.*\)/\1 \2 \3/p' > "$tmp/sheets"
   [ "$(ls "$1" | wc -l)" = "$(wc -l < "$tmp/sheets")" ] || return 1
   while read -r kind box sheet; do
@@ -995,44 +1095,72 @@ sheets() {
       || return 1
   done < "$tmp/sheets"
 }
-flickered=""
-for c in "flip 30 1 ^flicker: 200x120[+]0[+]0, .* every [1-5][0-9] ms, (#000000 and #009900|#009900 and #000000)" "flip 500 0" \
-         "flash 40 1 ^flash: 200x120[+]0[+]0, #000000 for [3-6][0-9] ms in #009900" "still - 0" \
-         "move - 0" "scroll - 0" "smooth - 0" "spaced - 0" "strip - 1 ^flicker: 200x120[+]0[+]0, .* ms, #00.* and #00" \
-         "scene - 1 ^flicker: 200x120[+]0[+]0, .* every [1-5][0-9] ms" \
-         "band 3 1 ^flicker: 16x120[+]176[+]0, .* every [1-5][0-9] ms, .*#000000" \
-         "band 1 1 ^flicker: 16x120[+]176[+]0, " "noisy - 1 ^flicker: 200x120[+]0[+]0, .* every [1-5][0-9] ms" \
-         "fast - 0" "panel - 1 ^flash: .*, #ffffff for [2-6][0-9] ms in " "text - 0" "pages - 0" \
-         "line - 0" "gradient - 0" "passer - 1 ^flicker: 16x120[+]176[+]0, " "skip - 0" \
-         "grating - 1 ^flicker: 16x120[+]0[+]0, .* every [1-5][0-9] ms" \
-         "edge - 1 ^flicker: 16x120[+]176[+]0, " "gray - 1 ^flicker: 200x120[+]0[+]0, " "poles - 0" \
-         "busy - 1 ^flicker: 16x120[+]176[+]0, " "icon - 1 ^flash: 16x16[+]64[+]48, #ffffff" \
-         "dropout - 0" "redraw - 0" "stair - 0"; do
+for c in "flip 30 1 ^flicker: 200x120[+]0[+]0, .* every [1-5][0-9] ms, (#000000 and #009900|#009900 and #000000)" \
+         "flash 40 1 ^flash: 200x120[+]0[+]0, #000000 for [3-6][0-9] ms in #009900" "still - 0" "scroll - 0" \
+         "icon - 1 ^flash: 16x16[+]64[+]48, #ffffff"; do
   set -f; set -- $c; set +f
   pat=; [ $# -le 3 ] || pat=${c#"$1 $2 $3 "}
-  save="--save '$tmp/fl-$1-$2'"; [ $1 != gray ] || save=
-  set +e; out=$("$sb" run -- sh -c "'$here/window.py' fl $1 $2 & '$sb' wait window fl >/dev/null &&
-    '$sb' flicker --window fl --seconds 1.6 $save"); st=$?; set -e
-  [ $st = "$3" ] && { [ -z "$pat" ] || echo "$out" | grep -Eq "$pat"; } && sheets "$tmp/fl-$1-$2" "$out" \
-    && { [ "$1" != flash ] || [ "$(convert "$tmp"/fl-flash-40/*.png -crop 1x+1+0 -depth 8 txt:- \
+  d=$tmp/kept-$1 sh=$tmp/fl-$1-$2 what=$1; [ "$2" = - ] || what="$1 $2"
+  set +e; "$sb" run -- sh -c "'$here/window.py' fl $1 $2 & '$sb' wait window fl >/dev/null &&
+    '$sb' flicker --window fl --seconds 1.6 --save '$sh' --frames '$d'" > "$d.out" 2> "$d.err"; st=$?
+  set -e
+  [ $st = "$3" ] && { [ -z "$pat" ] || grep -Eq "$pat" "$d.out"; } && sheets "$sh" "$(cat "$d.out")" \
+    && { [ "$1" != flash ] || [ "$(convert "$sh"/*.png -crop 1x+1+0 -depth 8 txt:- \
                                    | grep -c '#7F7F7F')" = 6 ]; } \
-    || flickered="$flickered $1 $2 ($st: $out)"
+    && ok "flicker, live: $what, and a sheet of what it found" \
+    || { fail "flicker, live: $what ($st)"; cat "$d.out" "$d.err"; }
+  # Its sheets in a directory of their own, the lines the same but for it.
+  set +e; env -u DISPLAY -u WAYLAND_DISPLAY "$sb" flicker --from "$d" --save "$sh-from" \
+    > "$d.from" 2> "$d.ferr"; from=$?
+  set -e
+  sed -i "s#$sh-from/#$sh/#" "$d.from"
+  [ $from = $st ] && cmp -s "$d.out" "$d.from" && cmp -s "$d.err" "$d.ferr" \
+    && ok "flicker --from says what the live watch that kept it did ($1)" \
+    || { fail "flicker --from, against live ($1: $st, $from)"
+         { diff "$d.out" "$d.from"; diff "$d.err" "$d.ferr"; } || true; }
 done
-[ -z "$flickered" ] && ok "flicker: switching every 30 ms, not every 500; a flash; a strip; not a still window, motion, scrolling, a line or an edge; a sheet of each" \
-  || fail "flicker:$flickered"
+# --frames keeps the watch: each picture that changed, a PNG of what's
+# watched, at its time, in order, and how many were taken; a directory
+# that isn't empty is refused before watching. Without --save, no sheet
+# is said.
+set +e; "$sb" run -- sh -c "'$here/window.py' fl flip 30 & '$sb' wait window fl >/dev/null &&
+  '$sb' flicker --window fl --seconds 1.6 --frames '$tmp/watched'" > "$tmp/watched.out"; st=$?
+"$sb" run -- sh -c "'$sb' flicker --seconds 1.6 --frames '$tmp/watched'" > /dev/null 2> "$tmp/watched.err"; again=$?
+set -e
+[ $st = 1 ] && [ $again = 2 ] && grep -q "isn't empty" "$tmp/watched.err" \
+  && grep -q '^flicker: .*, from [0-9.]*s$' "$tmp/watched.out" \
+  && python3 -c "import json, subprocess, sys; d = sys.argv[1]; m = json.load(open(d + '/frames.json'))
+f = m['frames']; ats = [x['at'] for x in f]
+assert m['version'] == 1 and m['seconds'] == 1.6 and m['size'] == [200, 120], m
+assert len(f) > 20 and m['taken'] >= len(f) and ats == sorted(set(ats)) and ats[0] >= 0, m
+sizes = subprocess.run(['identify', '-format', '%w %h\n', *(d + '/' + x['file'] for x in f)],
+                       capture_output=True, text=True, check=True).stdout.split('\n')[:-1]
+assert set(sizes) == {'200 120'} and len(sizes) == len(f), sizes" "$tmp/watched" \
+  && ok "flicker --frames keeps each picture that changed, and when; not over another watch" \
+  || { fail "flicker --frames ($st, $again)"; cat "$tmp/watched.out" "$tmp/watched.err"; ls "$tmp/watched" | head || true; }
+# A script's steps are checked before any plays: a kept watch read, but
+# no --save made, and one that isn't there stops the script.
+printf 'flicker --from %s --save %s\nflicker --from %s\n' "$tmp/kept-flip" "$tmp/play-sheets" \
+  "$tmp/play-none" > "$tmp/play-kept"
+set +e; "$sb" run -- "$sb" play "$tmp/play-kept" > /dev/null 2> "$tmp/play-kept.err"; st=$?; set -e
+[ $st != 0 ] && grep -q "2: can't read $tmp/play-none/frames.json" "$tmp/play-kept.err" \
+  && [ ! -e "$tmp/play-sheets" ] \
+  && ok "play: a flicker --from step checked first, writing nothing; one with no kept watch stops it" \
+  || { fail "play, flicker --from ($st)"; cat "$tmp/play-kept.err"; }
 
 # chords LOG [SESSION OPTIONS]: Shift in a chord, into cat in a terminal:
-# the symbol on the key's shifted level, as on a keyboard (A, !, +), and
-# Shift+Tab as the terminal's back-tab, ESC [ Z.
+# the symbol on the key's shifted level, as on a keyboard (A, !, +), a
+# symbol by its X11 name (!, @, ?), and Shift+Tab as the terminal's
+# back-tab, ESC [ Z.
 chords() {
   log=$1; shift
   "$sb" run "$@" -- sh -c "
     '$sb' term --size 40x6 --log '$log' -- sh -c cat & t=\$!
     '$sb' wait window shotbox-term && '$sb' wait stable --window shotbox-term &&
     '$sb' click 20 20 --window shotbox-term &&
-    '$sb' key shift+a shift+1 plus shift+Tab Return
+    '$sb' key shift+a shift+1 plus exclam at question shift+Tab Return
     st=\$?; sleep 0.5; kill \$t 2>/dev/null; exit \$st" \
-    && grep -aq 'A!+' "$log" && grep -aq "$(printf '\033')\[Z" "$log"
+    && grep -aq 'A!+!@?' "$log" && grep -aq "$(printf '\033')\[Z" "$log"
 }
 
 # held LOG [SESSION OPTIONS]: keys and a button held for a while, into
@@ -1053,6 +1181,27 @@ held_for() {
   awk '$2 == "a" && !($1 in t) { t[$1] = $3 } END { printf "%d", (t["release"] - t["press"]) * 100 }' "$1"
 }
 want_held="+button1 -button1 +a +d -d -a +button1 -button1 "
+# How long the first click in LOG, a plain one, was held, in ms.
+clicked() {
+  awk '$2 == "button1" && !($1 in t) { t[$1] = $4 } END { printf "%d", t["release"] - t["press"] }' "$1"
+}
+# again LOG [SESSION OPTIONS]: a key pressed again, in one process, every
+# way: twice, typed twice, by its shifted symbol, after a hold, after
+# --up, after another key's --up, and Shift; prints the least time, in ms, from a key let go to that key, by
+# its keycode, pressed again: SDL on X11 takes under 2 ms for a repeat.
+again() {
+  log=$1; shift
+  : > "$log"
+  "$sb" run "$@" -- sh -c "'$here/held.py' held '$log' &
+    '$sb' wait window held && '$sb' wait stable --window held &&
+    printf '%s\n' 'click 50 50 --window held' 'key b b' 'type cc' 'type aA' 'key --hold 0.1 d' 'key d' \
+      'key --down e' 'key --up e' 'key e' \
+      'key --down f' 'key --down g' 'key --up f' 'key --up g' 'key --down f' 'key --up f' \
+      'key shift' 'key shift+h' 'key shift+i' | '$sb' play - && sleep 0.3" || return 1
+  awk '$1 == "release" { up[$5] = $4; n++ }
+    $1 == "press" && ($5 in up) && (gap == "" || $4 - up[$5] < gap) { gap = $4 - up[$5] }
+    END { printf "%d %d", n, gap }' "$log"
+}
 
 # Input: a click for focus, typed text with shifted symbols, and chords.
 "$sb" run -- sh -c "
@@ -1063,12 +1212,16 @@ want_held="+button1 -button1 +a +d -d -a +button1 -button1 "
   st=\$?; sleep 0.5; kill \$t 2>/dev/null; exit \$st" \
   && grep -aq 'Hi, you! 1+1=2 ~/a_b <x>' "$tmp/input.log" \
   && ok "click, type and key reach the program" || fail "input"
-chords "$tmp/chords.log" && ok "shift in a chord: the shifted symbol, and back-tab" \
+chords "$tmp/chords.log" && ok "shift in a chord: the shifted symbol, and back-tab; symbols by X11 name" \
   || fail "shift chords"
 got=$(held "$tmp/held.log")
-[ "$got" = "$want_held" ] && [ "$(held_for "$tmp/held.log")" -ge 35 ] \
-  && ok "key and click --hold: held together, let go last first" \
-  || fail "hold: $got(a for $(held_for "$tmp/held.log")0 ms)"
+click=$(clicked "$tmp/held.log")
+[ "$got" = "$want_held" ] && [ "$(held_for "$tmp/held.log")" -ge 35 ] && [ "$click" -ge 40 ] \
+  && ok "key and click --hold: held together, let go last first; a plain click held 40 ms or more" \
+  || fail "hold: $got(a for $(held_for "$tmp/held.log")0 ms, click $click ms)"
+got=$(again "$tmp/again.log")
+[ "${got% *}" -ge 9 ] && [ "${got#* }" -ge 10 ] && ok "a key let go isn't pressed again for 10 ms, however it's pressed" \
+  || fail "again: of $got (releases, least ms): $(tr '\n' ' ' < "$tmp/again.log")"
 # down LOG [SESSION OPTIONS]: --down and --up, a key left down between two
 # commands: X11's server keeps it, and on Wayland the session's keyboard;
 # and Shift left down alone shifts the next command's key.
@@ -1134,8 +1287,8 @@ printf 'click 1 1 --hold 10 &\n0.2 wait window nope --timeout 0.3 --failed %s\n'
 printf 'wait window nope --timeout 0.3 &\n10 park\n' > "$tmp/play-behind"
 "$sb" run --env WORD=hello -- sh -c "'$here/window.py' entry '$tmp/entry.log' &
   '$sb' play '$tmp/play' && sleep 0.3 && ! '$sb' play '$tmp/play-unset' 2> '$tmp/play.err' &&
-  for f in fails behind; do s=\$(date +%s%N) && ! '$sb' play '$tmp/play-'\$f 2>> '$tmp/play.err' &&
-    echo \$(((\$(date +%s%N) - s) / 1000000)) >> '$tmp/play.ms' || exit 1; done" \
+  for f in fails behind; do s=\$('$here/ms.sh') && ! '$sb' play '$tmp/play-'\$f 2>> '$tmp/play.err' &&
+    echo \$((\$('$here/ms.sh') - s)) >> '$tmp/play.ms' || exit 1; done" \
   && [ "$(cat "$tmp/entry.log")" = 'hello#${WORD}' ] \
   && grep -qx "shotbox: $tmp/play-unset:2: \${NOPE} isn't set" "$tmp/play.err" \
   && grep -q "^shotbox: $tmp/play-fails:2: gave up waiting .*; the screen then: $tmp/play-failed.png$" "$tmp/play.err" \
@@ -1152,10 +1305,10 @@ pl=play$$
 "$sb" spawn --session "$pl" -- "$here/held.py" held "$tmp/play-held.log" >/dev/null
 "$sb" --session "$pl" wait window held --timeout 10
 command -v ffmpeg >/dev/null && rec="record '$tmp/play.mp4' --seconds 4 &" || rec=
-s=$(date +%s%N)
+s=$("$here/ms.sh")
 printf '%s\n' "click 50 50 --window held" "$rec" "1 key a" "+0.5 key b" "2.5 key e &" \
   "wait line --from-start '^press e ' '$tmp/play-held.log'" "+0.5 key \${KEY}" "3.5 key d" \
-  | "$sb" --session "$pl" play - > /dev/null && ms=$((($(date +%s%N) - s) / 1000000)) || ms=
+  | "$sb" --session "$pl" play - > /dev/null && ms=$(($("$here/ms.sh") - s)) || ms=
 "$sb" stop "$pl" >/dev/null
 got=$(awk '$1 == "press" { t[$2] = $3 } END { b = t["b"] - t["a"]; c = t["c"] - t["e"]
   d = t["d"] - t["a"]; printf "%.3f %.3f %.3f", b, c, d
@@ -1226,14 +1379,17 @@ if atspi; then
     && grep -q '/panel\[6\]: focusable panel with no name$' "$tmp/lint" \
     && ok "a11y: lint finds the icon button, the image and the drawing area with no name" \
     || { fail "a11y: lint ($st)"; cat "$tmp/lint"; }
-  # Lint knows roles by the names libatspi gives them, as a saved tree has
-  # them: each role it lists is named as libatspi names it.
+  # Lint and contrast know roles by the names libatspi gives them, as a
+  # saved tree has them: each role they list is named as libatspi names it.
   out=$(PYTHONPATH="$here/.." python3 -c "import gi; gi.require_version('Atspi', '2.0')
 from gi.repository import Atspi
-from shotbox.a11y import CONTAINERS, CONTROLS, role_names
-print(*[r for r in CONTROLS + CONTAINERS + ('TEXT', 'IMAGE') if hasattr(Atspi.Role, r)
-        and Atspi.role_get_name(getattr(Atspi.Role, r)) not in role_names((r,))])")
-  [ -z "$out" ] && ok "a11y: lint names each role it lists as libatspi does" || fail "a11y: lint's role names: $out"
+from shotbox.a11y import CONTAINERS, CONTROLS, EDGED, IMAGES, NAMED, TEXTLESS, TEXTS, role_names
+print(*[r for r in CONTROLS + CONTAINERS + TEXTS + NAMED + IMAGES + TEXTLESS + EDGED + (
+            'TEXT', 'IMAGE', 'DOCUMENT_WEB', 'SCROLL_PANE', 'DIALOG', 'ALERT', 'COMBO_BOX')
+        if hasattr(Atspi.Role, r) and Atspi.role_get_name(getattr(Atspi.Role, r))
+        not in role_names((r,))])")
+  [ -z "$out" ] && ok "a11y: lint and contrast name each role they list as libatspi does" \
+    || fail "a11y: lint's and contrast's role names: $out"
   "$sb" run --a11y -- sh -c "'$app' & FORCE_COLOR=1 '$sb' a11y lint --window a11y-test" > "$tmp/lintc" || true
   grep -q "^${esc}\[2m.*/image\[5\]${esc}\[0m: image with no name" "$tmp/lintc" \
     && ok "a11y: lint, at a terminal, dims each node's path" || { fail "a11y: lint's color"; cat -v "$tmp/lintc"; }
@@ -1284,11 +1440,6 @@ print([(n['role'], k, n[k]) for n in json.load(open(sys.argv[1])) for k in ('dra
       "$tmp/fields.json") && [ "$out" = "[('page tab', 'drawn', False)]" ] \
     && ok "a11y: tree --json, GTK 3: a tab not drawn says so, and nothing else is added" \
     || fail "a11y: tree --json, what lint reads: $out"
-  set +e
-  "$sb" run --a11y -- sh -c "'$app' & '$sb' a11y lint --window a11y-test --ignore 'image\[' --ignore 'panel with'" > "$tmp/lint"
-  st=$?; set -e
-  [ $st = 1 ] && [ "$(wc -l < "$tmp/lint")" = 1 ] && grep -q 'button with no name$' "$tmp/lint" \
-    && ok "a11y: lint --ignore leaves out what it's told to" || { fail "a11y: lint --ignore ($st)"; cat "$tmp/lint"; }
   "$sb" run --a11y -- sh -c "'$app' & '$sb' a11y click Announce --window a11y-test >/dev/null &&
     '$sb' wait announce 'notes\.md' --timeout 10" \
     && ok "a11y: click finds a button by its name, and clicks it" || fail "a11y: click"
@@ -1421,6 +1572,31 @@ print([(n['role'], k, n[k]) for n in json.load(open(sys.argv[1])) for k in ('dra
     '$sb' a11y click Corner --window corner >/dev/null && sleep 0.5" \
     && [ "$(cat "$tmp/corner" 2>/dev/null)" = clicked ] \
     && ok "a11y: click finds a GTK 3 button in its window's corner" || fail "a11y: click, GTK 3 corner"
+  # Each contrast run from here to GTK 4's last is saved, then measured
+  # again from what it saved, with no session, AT-SPI or PyGObject: as
+  # the live run, GTK 4's too, from what its search read and drew.
+  mkdir -p "$tmp/replayed/gi"
+  echo "raise ImportError('PyGObject blocked')" > "$tmp/replayed/gi/__init__.py"
+  { echo "sb='$sb' log='$tmp/replayed'"; cat <<'EOF'
+case "$1 $2" in "a11y contrast") ;; *) exec "$sb" "$@" ;; esac
+for a; do case $a in --save|--from) exec "$sb" "$@" ;; esac; done
+d=$(mktemp -d "$log/run.XXXXXX")
+"$sb" "$@" --save "$d/saved" > "$d/out" 2> "$d/err"; st=$?
+# The same options, but those --from takes none of.
+shift 2; n=$# skip=
+for a; do
+  if [ -n "$skip" ]; then skip=; else case $a in --window|--timeout) skip=1 ;; *) set -- "$@" "$a" ;; esac; fi
+done
+shift $n
+env -u DISPLAY -u WAYLAND_DISPLAY -u AT_SPI_BUS_ADDRESS PYTHONPATH="$log" \
+  "$sb" a11y contrast "$@" --from "$d/saved" > "$d/fout" 2> "$d/ferr"
+[ $? = $st ] && cmp -s "$d/out" "$d/fout" && cmp -s "$d/err" "$d/ferr" \
+  && echo "same $d" >> "$log/said" || echo "differs $d" >> "$log/said"
+cat "$d/out"; cat "$d/err" >&2; exit $st
+EOF
+  } > "$tmp/replayed/sb"
+  chmod +x "$tmp/replayed/sb"
+  live_sb=$sb sb=$tmp/replayed/sb
   # GTK 4 says where its widgets are wrong: their text is measured where
   # it's found drawn near there, at its colors, and what isn't found (a
   # label over two lines, labels drawn letter-spaced or in upper case
@@ -1429,13 +1605,11 @@ print([(n['role'], k, n[k]) for n in json.load(open(sys.argv[1])) for k in ('dra
   # up to 4.14.5, which has each in its own box), or
   # isn't text, is said not to be, and why. --passes says what passes too,
   # and --json keeps what isn't measured apart from what fails.
-  # Told to trust it (a GTK whose bounds are right), it finds faint text
-  # and its colors, but not a disabled button's label.
   unfound="not found, but nothing where it can be has the contrast it needs: the best anything there reaches is 2\.5[0-9]:1"
   set +e
   "$sb" run --a11y -- sh -c "'$app' faint lines decoys &
     '$sb' a11y contrast --passes --window a11y-test; s=\$?
-    '$sb' a11y contrast --passes --json --window a11y-test > '$tmp/contrast.json' && exit \$s" \
+    '$sb' a11y contrast --passes --json --window a11y-test > '$tmp/decoys.json' && exit \$s" \
     > "$tmp/contrast" 2> "$tmp/err"
   st=$?; set -e
   [ $st = 1 ] && [ "$(grep -v " not measured: GTK 4 reports its position wrong\|$unfound" "$tmp/contrast" | grep -cv ': \(text\|graphics\) passes at ')" = 1 ] \
@@ -1444,14 +1618,29 @@ print([(n['role'], k, n[k]) for n in json.load(open(sys.argv[1])) for k in ('dra
 assert [p['problem'][:8] for p in j['problems'] if 'not found' not in p['problem']] == ['text 2.5'], j['problems']
 assert all(p['why'] for p in j['problems'] if 'not found' in p['problem'])
 assert j['notes'] and all(' not measured: ' in n['note'] and n['why'] for n in j['notes'])
-assert j['passes'] and all(p['contrast'].startswith(('text passes at ', 'graphics passes at ')) for p in j['passes'])" "$tmp/contrast.json" \
+assert j['passes'] and all(p['contrast'].startswith(('text passes at ', 'graphics passes at ')) for p in j['passes'])" "$tmp/decoys.json" \
     && grep -q '/label\[[0-9]*\]: text 2\.5[01]:1, #a0a0a0 on #fafaf[ab] (at least 4\.5); found -\?[0-9]*,-\?[0-9]* px from \(where GTK 4\.[0-9.]* says its text is\|the corner of the box GTK 4\.[0-9.]* says\)$' "$tmp/contrast" \
     && grep -q 'button\[[0-9]*\]/label\[0\]: text not measured: GTK 4 reports its position wrong' "$tmp/contrast" \
     && grep -q 'check box\[[0-9]*\]/label\[[0-9]*\]: text passes at .*; found [0-9],[0-9] px from ' "$tmp/contrast" \
     && [ "$(grep -c "/panel\[[0-9]*\]/label\[0\]: text \(not measured: GTK 4 reports its position wrong\|$unfound\)" "$tmp/contrast")" = 4 ] \
     && grep -q "GTK 4\.[0-9.]* reports where its widgets are wrong, so text is measured where it's found" "$tmp/err" \
     && ok "a11y: contrast measures GTK 4's text where it's found, at its colors, a full-width label's near where GTK says, but not text it can't find or tell from another's; --passes and --json say what passes, and keep notes apart" \
-    || { fail "a11y: contrast, GTK 4 text found ($st)"; cat "$tmp/contrast" "$tmp/contrast.json" "$tmp/err"; }
+    || { fail "a11y: contrast, GTK 4 text found ($st)"; cat "$tmp/contrast" "$tmp/decoys.json" "$tmp/err"; }
+  # From 4.14.6, which places graphics: its header bar's Minimize,
+  # Maximize and Close, real icons with no text near them to go by,
+  # found drawn where they can be.
+  if python3 -c "import ctypes, sys; g = ctypes.CDLL('libgtk-4.so.1')
+sys.exit((g.gtk_get_minor_version(), g.gtk_get_micro_version()) < (14, 6))"; then
+    python3 -c "import json, sys; j = json.load(open(sys.argv[1]))
+said = {p['name']: p['contrast'] for p in j['passes']}
+assert all(said.get(n, '').startswith('graphics passes at ')
+           and said[n].endswith(', as found drawn where it can be') for n in ('Minimize', 'Maximize', 'Close')), said" \
+      "$tmp/decoys.json" \
+      && ok "a11y: contrast, GTK 4: a header bar's icons found drawn where they can be" \
+      || { fail "a11y: contrast, GTK 4, a header bar's icons"; cat "$tmp/decoys.json"; }
+  else
+    echo "skip  a11y: contrast, GTK 4: a header bar's icons: GTK before 4.14.6"
+  fi
   # A theme's font (a seeded gtk.css), which GTK says, over a grid, so
   # nothing is all one lightness, in a window so big that from 4.14.6
   # each label is looked for in more than 600 by 200 pixels.
@@ -1469,29 +1658,16 @@ assert j['passes'] and all(p['contrast'].startswith(('text passes at ', 'graphic
     && grep -q '/label\[[0-9]*\]: text 2\.5[01]:1, #a0a0a0 on #fafaf[ab] (at least 4\.5); found -\?[0-9]*,-\?[0-9]* px from \(where GTK 4\.[0-9.]* says its text is\|the corner of the box GTK 4\.[0-9.]* says\)$' "$tmp/contrast" \
     && ok "a11y: contrast finds GTK 4's text in a theme's font, over a grid, in a big window" \
     || { fail "a11y: contrast, GTK 4 themed ($st)"; cat "$tmp/contrast"; }
-  set +e
-  "$sb" run --a11y --env SHOTBOX_TRUST_GTK4_BOUNDS=1 -- sh -c "'$app' faint &
-    '$sb' a11y contrast --window a11y-test" > "$tmp/contrast"
-  st=$?; set -e
-  [ $st = 1 ] && [ "$(wc -l < "$tmp/contrast")" = 1 ] \
-    && grep -q '/label\[[0-9]*\]: text 2\.5[01]:1, #a0a0a0 on #fafaf[ab] (at least 4\.5)$' "$tmp/contrast" \
-    && ok "a11y: contrast finds faint text, and its colors, but not a disabled button's" \
-    || { fail "a11y: contrast, faint ($st)"; cat "$tmp/contrast"; }
   # Behind a modal dialog, libadwaita's in its window or a modal window,
   # the faint text is said apart, and doesn't fail, even with --strict;
-  # not beside an error label (an alert), a box with a dialog's role or a
-  # popover with one, under a GTK 3 modal popover, or over an alert
-  # (a status page under a toast, a label under an overlay), nor for an
-  # alert in a layer-like box: after a banner folded away, on a view
-  # stack's second page (GTK lists it twice), or laid over the rest.
-  # libadwaita 1.5 names its dialog nothing, and shows no title for this
-  # one, so it's said by the first name in it, its text view's.
+  # not beside an error label on a view stack's second page (GTK lists
+  # it twice), or under a GTK 3 modal popover. test/contrast_test.py has each shape the rule
+  # names; these are the trees GTK and libadwaita give them. libadwaita
+  # 1.5 names its dialog nothing, and shows no title for this one, so
+  # it's said by the first name in it, its text view's.
   for over in "$app faint dialog;a11y-test;dialog \"(Reply|Notes)\"" \
               "$app faint modal;a11y-test;dialog \"Over\"" \
-              "$app faint warned;a11y-test;" "$app faint inline;a11y-test;" \
-              "$app faint popped;a11y-test;" "$app toasted;a11y-test;" \
-              "$app overlaid;a11y-test;" "$app faint warned folded;a11y-test;" \
-              "$app faint warned paged;a11y-test;" "$app faint laid;a11y-test;" \
+              "$app faint warned paged;a11y-test;" \
               "$here/window.py popover popover;popover;"; do
     cmd=${over%%;*} win=${over#*;} want=${over##*;}
     "$sb" run --a11y -- sh -c "$cmd & '$sb' a11y contrast --strict --json --window ${win%%;*}" \
@@ -1513,20 +1689,107 @@ assert (len(faint) == 1 and re.fullmatch('text behind a modal ' + want, faint[0]
   # GTK 3 calls a switch a toggle button; a frame draws a text view's
   # edge; light text, which can measure short of its color (by how much
   # depends on the font), is said to be that color; a large heading needs
-  # 3:1; a dot is too small to measure, which passes.
+  # 3:1; a dot is too small to measure. --save keeps what was read live of
+  # each node, and the pictures.
+  rm -rf "$tmp/saved"
   set +e
   "$sb" run --a11y -- sh -c "'$here/window.py' g3 contrast &
-    '$sb' a11y contrast --edges 3 --window g3" > "$tmp/contrast" 2> "$tmp/err"
+    '$sb' a11y contrast --edges 3 --window g3 --save '$tmp/saved'" > "$tmp/contrast2" 2> "$tmp/err"
   st=$?; set -e
-  [ $st = 1 ] && grep -q '/label\[1\]: text [0-9]' "$tmp/contrast" \
-    && ! grep -q 'toggle button\|/text\[0\]\|/label\[4\]' "$tmp/contrast" \
-    && ! grep -q 'GTK None' "$tmp/contrast" "$tmp/err" \
-    && grep -q '/label\[5\]: text too small to measure' "$tmp/contrast" \
-    && ! grep '/label\[0\]: ' "$tmp/contrast" | grep -qv 'drawn lighter than its color, #5f5670, which is 6\.5[0-9]:1' \
-    && "$sb" run --a11y -- sh -c "'$here/window.py' dot dot & '$sb' a11y contrast --window dot" \
-      2>/dev/null | grep -q '/label\[0\]: text too small to measure' \
-    && ok "a11y: contrast, GTK 3: not a switch, a framed text view, light text, large text, a dot, which passes alone" \
-    || { fail "a11y: contrast, GTK 3 ($st)"; cat "$tmp/contrast"; }
+  [ $st = 1 ] && grep -q '/label\[1\]: text [0-9]' "$tmp/contrast2" \
+    && ! grep -q 'toggle button\|/text\[0\]\|/label\[4\]' "$tmp/contrast2" \
+    && ! grep -q 'GTK None' "$tmp/contrast2" "$tmp/err" \
+    && grep -q '/label\[5\]: text too small to measure' "$tmp/contrast2" \
+    && ! grep '/label\[0\]: ' "$tmp/contrast2" | grep -qv 'drawn lighter than its color, #5f5670, which is 6\.5[0-9]:1' \
+    && ok "a11y: contrast, GTK 3: not a switch, a framed text view, light text, large text, a dot" \
+    || { fail "a11y: contrast, GTK 3 ($st)"; cat "$tmp/contrast2" "$tmp/err"; }
+  python3 -c "import json, os, sys; d = sys.argv[1]
+t, p = json.load(open(d + '/tree.json')), json.load(open(d + '/pictures.json'))
+by = {n['path'].split('/', 1)[-1]: n for n in t}
+assert [n.get('switch') for n in t if n['role'] == 'toggle button'] == [True], t
+assert by['filler[0]/label[1]']['color'] == '#5f5670' and by['filler[0]/label[4]']['large'], t
+assert t[0]['depth'] == 0 and t[0]['toolkit'].startswith('gtk 3.') and t[0]['window'], t[0]
+assert not [k for n in t for k in n if k.startswith('_')], t
+assert p['version'] == 1 and len(p['samples']) == 5, p
+assert all(os.path.exists(d + '/' + f['file']) for f in [{'file': p['screen']}] + p['samples']), p" \
+    "$tmp/saved" && ok "a11y: contrast --save keeps what it read of each node, and its pictures" \
+    || { fail "a11y: contrast --save"; cat "$tmp/contrast2"; ls -l "$tmp/saved" || true; }
+  # --from what --save wrote says what the live run said, with no session:
+  # GTK 3, with --edges, and another program that doesn't answer; text
+  # blinking, and moving; a GTK 4 window behind a modal. GTK 4's own are
+  # notes.
+  cat > "$tmp/replay.sh" <<'EOF'
+sb=$1 here=$2 d=$3 win=$4; shift 4
+"$sb" wait window "$win" >/dev/null
+[ "$win" != g3 ] || { "$here/gtk4_window.py" & app=$!; "$sb" wait node Save >/dev/null; kill -STOP $app; }
+# All windows for GTK 3's, so the one that doesn't answer counts.
+w=$win; [ -z "${app-}" ] || w=
+"$sb" a11y contrast "$@" --timeout 2 ${w:+--window "$w"} --save "$d" > "$d.out" 2> "$d.err"
+echo $? > "$d.st"
+[ -z "${app-}" ] || { kill -CONT $app; kill $app; }
+EOF
+  i=0
+  for c in "$here/window.py g3 contrast;g3;--edges 3 --passes" \
+           "$here/window.py blink blinking;blink;--strict --passes" \
+           "$here/window.py mv moving;mv;--json --passes" "$app faint modal;a11y-test;--json"; do
+    cmd=${c%%;*} rest=${c#*;}; win=${rest%%;*} args=${rest#*;} i=$((i + 1)) d=$tmp/replay$i
+    "$sb" run --a11y -- sh -c "$cmd & sh '$tmp/replay.sh' '$sb' '$here' '$d' '$win' $args" \
+      >/dev/null 2>&1 || true
+    set +e
+    env -u DISPLAY -u WAYLAND_DISPLAY "$sb" a11y contrast $args --from "$d" > "$d.from" 2> "$d.ferr"
+    st=$?; set -e
+    [ -s "$d.out" ] && [ "$st" = "$(cat "$d.st")" ] && cmp -s "$d.out" "$d.from" && cmp -s "$d.err" "$d.ferr" \
+      && { [ "$win" != g3 ] || grep -q "not all checked: program" "$d.ferr"; } \
+      && ok "a11y: contrast --from says what the live run that saved it did ($win)" \
+      || { fail "a11y: contrast --from, against live ($win: $st, $(cat "$d.st" 2>/dev/null))"
+           { diff "$d.out" "$d.from"; diff "$d.err" "$d.ferr"; } || true; }
+  done
+  cat > "$tmp/typed.py" <<'PY'
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+box = Gtk.Box()
+for kind, name, text in (Gtk.Entry, "File", "notes one"), (Gtk.PasswordEntry, "Pass", "hunter2"):
+    field = kind()
+    field.set_text(text)
+    field.update_property([Gtk.AccessibleProperty.LABEL], [name])
+    box.append(field)
+Gtk.Window(title="typed", child=box).present()
+GLib.MainLoop().run()
+PY
+  "$sb" run --a11y -- sh -c "python3 '$tmp/typed.py' & '$sb' wait node File --value 'notes one' &&
+    ! '$sb' wait node Pass --value x --timeout 1" > "$tmp/typed" 2>&1 \
+    && grep -q 'Pass.*its value ".......*"' "$tmp/typed" && ! grep -q hunter2 "$tmp/typed" \
+    && ok "a11y: wait node --value reads a GTK 4 entry, and a password as it's drawn" \
+    || fail "a11y: wait node --value, a GTK 4 entry and password: $(cat "$tmp/typed")"
+  # What's typed in a field, which GTK 4's search reads to tell text
+  # apart, and what tells it, are kept in fields.json alone. From 4.14.6,
+  # where a label's text can be takes in the entry under it, its text is
+  # read; before, only its place.
+  "$sb" run --a11y -- sh -c "'$app' twin & '$sb' wait window a11y-test >/dev/null
+    '$sb' a11y contrast --window a11y-test --save '$tmp/saved-field'" >/dev/null 2>&1 || true
+  set +e
+  python3 - "$tmp/saved-field" <<'PY'
+import json, re, sys
+d = sys.argv[1]
+tree = json.load(open(d + "/tree.json"))
+fields = {n["path"] for n in tree if "editable" in n["states"]}
+g, s, f = (json.load(open(f"{d}/{name}.json")) for name in ("gtk4", "shapes", "fields"))
+typed = {t for p in fields for t in f["reads"]["texts"].get(p, [])}
+assert fields and any(p in fields for r in f["reads"].values() for p in r), f
+assert not any(p in fields for r in g["reads"].values() for p in r), g
+assert not any(x["text"] in typed for x in s["shapes"]), [x["text"] for x in s["shapes"]]
+if tuple(map(int, re.findall(r"\d+", tree[0]["toolkit"]))) < (4, 14, 6):
+    sys.exit(3)
+assert "Twin" in typed and any(x["text"] == "Twin" for x in f["shapes"]), f
+PY
+  st=$?; set -e
+  case $st in
+    0) ok "a11y: contrast --save keeps what's typed in a field, and what tells it, only in fields.json" ;;
+    3) ok "a11y: contrast --save keeps a field's reads only in fields.json"
+       echo "skip  a11y: contrast --save, what's typed in a field: GTK 4 before 4.14.6 doesn't read it" ;;
+    *) fail "a11y: contrast --save, what's typed in a field" ;;
+  esac
   # A faint label dark half a second in two is changing, whenever the
   # first picture's taken, and with --strict fails; dark words sliding by
   # pass, though they've moved out of where they were first seen.
@@ -1621,167 +1884,47 @@ EOF
     [ -z "$wrong" ] && ok "a11y: contrast, GTK 4: thin stems at their color, but not past what the shape accounts for; bold text as before" \
       || { fail "a11y: contrast, GTK 4 thin and bold text:$wrong"; cat "$tmp/contrast"; }
   fi
-  # From 4.14, text that isn't looked for says why: rows scrolled out of
-  # view, which GTK calls showing, above the list but in the window, and
-  # below the window; and from 4.22.3 a single letter, which GTK gives no
-  # width.
   micro=$(python3 -c "import ctypes; print(ctypes.CDLL('libgtk-4.so.1').gtk_get_micro_version())")
-  while IFS='|' read -r least args lines want; do
-    [ $((minor * 100 + micro)) -ge "$least" ] || continue
-    "$sb" run --a11y -- sh -c "'$app' $args & '$sb' a11y contrast --window a11y-test" \
-      < /dev/null > "$tmp/contrast" 2>&1 || true
-    [ "$(grep -c "$want" "$tmp/contrast")" = "$lines" ] \
-      && ok "a11y: contrast, GTK 4: says why it didn't look for text: $args" \
-      || { fail "a11y: contrast, GTK 4, why not: $args"; cat "$tmp/contrast"; }
-  done <<'CASES'
-1400|long down|2|/label\[\(2\|199\)\]: text not measured: not shown (scrolled out of view, or hidden)$
-2203|letter|1|: text not measured: GTK 4 reports its position wrong (a single letter: GTK gives it no width)$
-CASES
-  # From 4.14, faint text over a theme's grid (a seeded gtk.css), whose
-  # lines vary as much as the text does: found, and failing. Spaced, not
-  # found, but nothing where it can be has the contrast text needs, which
-  # fails too; readable and spaced, not found, which doesn't, but for
-  # --strict. A case a line: its color, the options, the exit status,
-  # what's said.
   if [ "$minor" -ge 14 ]; then
-    # From 4.14.6, GTK says how wide it lays text out: wider, it's said.
-    spaced='no match good enough: 0\.[0-9]* at best'
-    [ $((minor * 100 + micro)) -lt 1406 ] \
-      || spaced='GTK lays it out [0-9][0-9]* px wider than its font draws it: letter-spaced, larger or upper case'
-    while IFS='|' read -r look args status want; do
-      want=$(printf '%s' "$want" | sed "s/SPACED/$spaced/")
-      mkdir -p "$tmp/dim/.config/gtk-4.0"
-      printf '%s\n' 'window { background-color: #0f0d14; background-image:' \
-        '  repeating-linear-gradient(90deg, #1e1929, #1e1929 1px, transparent 1px, transparent 24px),' \
-        '  repeating-linear-gradient(0deg, #1e1929, #1e1929 1px, transparent 1px, transparent 24px); }' \
-        "label.faint { $look }" > "$tmp/dim/.config/gtk-4.0/gtk.css"
-      set +e
-      "$sb" run --a11y --dark --seed "$tmp/dim" -- sh -c "'$app' faint &
-        '$sb' a11y contrast $args --window a11y-test" < /dev/null > "$tmp/contrast" 2>/dev/null
-      st=$?; set -e
-      [ $st = "$status" ] && grep -q "/label\[7\]: text $want" "$tmp/contrast" \
-        && ok "a11y: contrast, GTK 4, faint over a grid: $look $args" \
-        || { fail "a11y: contrast, GTK 4, faint over a grid: $look $args ($st)"; cat "$tmp/contrast"; }
-    done <<'CASES'
-color: #3a3446;||1|1\.6[01]:1, #3a3446 on #0f0d14 (at least 4\.5); found -\?[0-9]*,
-color: #3a3446; letter-spacing: 3px;||1|not found, but nothing where it can be has the contrast it needs: the best anything there reaches is 1\.[0-9]*:1 (at least 4\.5)$
-color: #ebe6f0; letter-spacing: 3px;||0|not measured: GTK 4 reports its position wrong (SPACED)$
-color: #ebe6f0; letter-spacing: 3px;|--strict|1|not measured: GTK 4 reports its position wrong (SPACED)$
-CASES
-    # Nor does a carousel's page not shown, its label outside the window.
-    "$sb" run --a11y -- sh -c "'$app' carousel & '$sb' wait window a11y-test >/dev/null &&
-      sleep 1 && '$sb' a11y contrast --window a11y-test" < /dev/null > "$tmp/contrast" 2>/dev/null \
-      && ok "a11y: contrast, GTK 4: a carousel's page not shown doesn't fail" \
-      || { fail "a11y: contrast, GTK 4, carousel"; cat "$tmp/contrast"; }
-    # From 4.14.6, where "check" can be takes in "unchecked" under it:
-    # "unchecked" is found, "check" inside it being no match for all of
-    # it, and "check", matching in both, is taken at its own, the other
-    # being inside "unchecked", found: passing, and faint, failing there.
     if [ $((minor * 100 + micro)) -ge 1406 ]; then
-      for args in nested "nested pale"; do
-        "$sb" run --a11y -- sh -c "'$app' $args & '$sb' wait window a11y-test >/dev/null &&
-          '$sb' a11y contrast --passes" < /dev/null 2>/dev/null || true
-      done > "$tmp/contrast"
-      [ "$(grep -c '/panel\[7\]/label\[1\]: text passes at .*; found ' "$tmp/contrast")" = 2 ] \
-        && grep -q '/panel\[7\]/label\[0\]: text passes at .*; found ' "$tmp/contrast" \
-        && grep -q '/panel\[7\]/label\[0\]: text 2\.[0-9]*:1, #a0a0a0 on .*; found ' "$tmp/contrast" \
-        && ok "a11y: contrast, GTK 4: text found though shorter text inside it matches there; the shorter at its own place" \
-        || { fail "a11y: contrast, GTK 4, check over unchecked"; cat "$tmp/contrast"; }
-      # Under "Recheck", whose text holds it, "check"'s own place is in
-      # doubt: a faint one fails in both places only over a faint
-      # "unchecked", at the better one; where one passes, it's still a
-      # note. Without --window, which would fail it as not found but faint.
-      for args in "nested recheck pale" "nested recheck pale both"; do
-        "$sb" run --a11y -- sh -c "'$app' $args & '$sb' wait window a11y-test >/dev/null &&
-          '$sb' a11y contrast --passes" < /dev/null 2>/dev/null || true
-      done > "$tmp/contrast"
-      grep -q '/label\[1\]: text 2\.[0-9]*:1 at best, #a0a0a0 on .*; it matches in two places and fails in both; found ' "$tmp/contrast" \
-        && [ "$(grep -c '/label\[1\]: text not measured: GTK 4 reports its position wrong (it matches elsewhere too, in "unchecked")$' "$tmp/contrast")" = 1 ] \
-        && ok "a11y: contrast, GTK 4: text matching in two places fails where it fails in both, else not" \
-        || { fail "a11y: contrast, GTK 4, faint check over unchecked"; cat "$tmp/contrast"; }
-      # Blinking, and not drawn when first pictured, it's looked for in
-      # the pictures after: where it's in doubt it's taken as in the
-      # first, only to fail in both places, so it's measured over a faint
-      # "unchecked" (taken: the line ends at its colors). Over one that
-      # passes, it isn't, but what's there bounds it, so it's changing,
-      # as found outright, failing only with --strict. Run till a first
-      # picture misses it, as one that catches it measures it as above,
-      # each a little later, so that they fall all around the blink.
-      for args in "nested recheck pale" "nested recheck pale both"; do
-        for i in 1 2 3 4 5 6 7 8; do
-          "$sb" run --a11y -- sh -c "'$app' $args blink & '$sb' wait window a11y-test >/dev/null &&
-            sleep 0.$i && '$sb' a11y contrast --window a11y-test" < /dev/null 2>/dev/null > "$tmp/blink" || true
-          grep -q '/label\[1\]: text \(changing: \|.* changing from 1\.0.* (at least 4\.5)$\)' "$tmp/blink" && break
-        done
-        cat "$tmp/blink"
-      done > "$tmp/contrast"
-      grep -q '/label\[1\]: text changing: 1\.0[0-9]:1 to 1[0-9]\.[0-9]*:1 (at least 4\.5)$' "$tmp/contrast" \
-        && grep -q '/label\[1\]: text 2\.[0-9]*:1 at best, changing from 1\.0[0-9]:1, #a0a0a0 on #[0-9a-f]* (at least 4\.5)$' "$tmp/contrast" \
-        && ok "a11y: contrast, GTK 4: text blinking, matching in two places, is taken in later pictures only to fail in both" \
-        || { fail "a11y: contrast, GTK 4, blinking check over unchecked"; cat "$tmp/contrast"; }
-      # Under "Recheck", whose room takes in both, "check" names the node
-      # where its other match is. A hidden "Open File" isn't taken for
-      # "Open" and "File" drawn side by side under it: "Open" is drawn
-      # only there.
-      for args in "nested recheck" split; do
-        "$sb" run --a11y -- sh -c "'$app' $args & '$sb' a11y contrast --passes --window a11y-test" \
-          < /dev/null 2>/dev/null || true
-      done > "$tmp/contrast"
-      grep -q '/label\[1\]: text not measured: GTK 4 reports its position wrong (it matches elsewhere too, in "unchecked")$' "$tmp/contrast" \
-        && grep -q '/panel\[7\]/label\[0\]: text not measured: GTK 4 reports its position wrong (another node.s text matches there too: "Open")$' "$tmp/contrast" \
-        && ok "a11y: contrast, GTK 4: the other match's own node named; text not taken for pieces of it drawn only there" \
-        || { fail "a11y: contrast, GTK 4, Recheck and Open File"; cat "$tmp/contrast"; }
-      # A faint "Twin" over an entry holding "Twin", or under it, each
-      # in the other's room, the entry's text where nothing else can draw
-      # it: found where it's drawn, and failing. Nothing else is measured:
-      # not a hidden "Twin" over the label, nor, where GTK says what's in
-      # a box padded above is over what's laid on its top (over), a label
-      # there or a hidden one, with a label, a drawing area or a label
-      # named otherwise on top.
-      for args in twin "twin under" "twin hidden" over "over hidden" "over hidden drawn" \
-          "over drawn" "over named"; do
-        "$sb" run --a11y -- sh -c "'$app' $args & '$sb' a11y contrast --passes --window a11y-test" \
-          < /dev/null 2>/dev/null || true
-      done > "$tmp/contrast"
-      grep -q '/panel\[7\]/panel\[0\]/label\[0\]: text 2\.[0-9]*:1, #a0a0a0 on .*; found 0,0 px' "$tmp/contrast" \
-        && grep -q '/panel\[7\]/panel\[1\]/label\[0\]: text 2\.[0-9]*:1, #a0a0a0 on .*; found 0,0 px' "$tmp/contrast" \
-        && [ "$(grep -c '/panel\[7\]/.*: text \(passes\|[0-9]\)' "$tmp/contrast")" = 2 ] \
-        && ok "a11y: contrast, GTK 4: text matching where only another node's text can be is found where it's drawn; not a hidden twin, nor where GTK's box is over it" \
-        || { fail "a11y: contrast, GTK 4, Twin"; cat "$tmp/contrast"; }
-      # An entry row's two title labels, at one place, one drawn: the
-      # one not drawn is said so, not failed for what's there, nor noted
-      # unmatched. Not said of a label not drawn over another text, nor
-      # apart from its own.
-      for args in titled "titled dark"; do
-        "$sb" run --a11y -- sh -c "'$app' $args & '$sb' a11y contrast --passes --window a11y-test" \
-          < /dev/null 2>/dev/null || true
-      done > "$tmp/contrast"
-      [ "$(grep -c '/list item\[0\]/panel\[0\]/panel\[0\]/label\[1\]: text \(passes at \)\?[0-9]' "$tmp/contrast")" = 2 ] \
-        && grep -q '/list item\[0\]/panel\[0\]/panel\[0\]/label\[1\]: text passes at 1[0-9.]*:1, #202020 ' "$tmp/contrast" \
-        && [ "$(grep -c '/list item\[0\]/panel\[0\]/panel\[0\]/label\[0\]: text not measured: GTK 4 reports its position wrong (another node with its text is drawn where it is instead)$' "$tmp/contrast")" = 2 ] \
-        && [ "$(grep -c 'drawn where it is instead' "$tmp/contrast")" = 2 ] \
+      # libadwaita's entry row: two title labels at one place, one drawn,
+      # the one not drawn said so, its twin measured (the rule's cases are
+      # test/contrast_gtk4_test.py's).
+      "$sb" run --a11y -- sh -c "'$app' titled & '$sb' a11y contrast --passes --window a11y-test" \
+        < /dev/null > "$tmp/contrast" 2>/dev/null || true
+      grep -q '/list item\[0\]/panel\[0\]/panel\[0\]/label\[1\]: text [0-9]' "$tmp/contrast" \
+        && grep -q '/list item\[0\]/panel\[0\]/panel\[0\]/label\[0\]: text not measured: GTK 4 reports its position wrong (another node with its text is drawn where it is instead)$' "$tmp/contrast" \
+        && [ "$(grep -c 'drawn where it is instead' "$tmp/contrast")" = 1 ] \
         && ok "a11y: contrast, GTK 4: an entry row's title not drawn is said so, its twin measured" \
         || { fail "a11y: contrast, GTK 4, entry row titles"; cat "$tmp/contrast"; }
+      # The default theme's buttons, shadowed, their corners rounded and
+      # antialiased a pixel or two in, in a box padded 12 px: each edge
+      # found framed 12,12 px from where GTK says, at a color unlike
+      # what's round it.
+      "$sb" run --a11y -- sh -c "'$here/gtk4_window.py' themed & '$sb' wait window gtk4-themed >/dev/null &&
+        sleep 1 && '$sb' a11y contrast --edges 3 --passes --json --window gtk4-themed" \
+        < /dev/null > "$tmp/themed.json" 2> "$tmp/err" || true
+      python3 -c "import json, re, sys; j = json.load(open(sys.argv[1]))
+said = {n['name']: n.get('problem') or n.get('contrast') for k in ('problems', 'passes') for n in j[k]
+        if (n.get('problem') or n.get('contrast')).startswith('edge ')}
+for n in ('Ok', 'Apply', 'Cancel'):
+    c = re.fullmatch(r'edge (passes at )?[0-9.]+:1, (#[0-9a-f]{6}) by (#[0-9a-f]{6}) \\(at least 3\\); '
+                     r'moved 12,12 px, as found drawn where it can be', said.get(n, ''))
+    assert c and c[2] != c[3], said" "$tmp/themed.json" \
+        && ok "a11y: contrast --edges, GTK 4: the default theme's buttons found framed where they are" \
+        || { fail "a11y: contrast --edges, GTK 4, the default theme's buttons"; cat "$tmp/themed.json" "$tmp/err"; }
+    else
+      echo "skip  a11y: contrast --edges, GTK 4: the default theme's buttons: GTK 4.$minor.$micro, before 4.14.6"
     fi
-    # --strict: a window where nothing's measured but what fails, exit 1
-    # with the failure, not 2, "nothing measured".
-    set +e
-    "$sb" run --a11y -- sh -c "'$app' lone & '$sb' a11y contrast --strict --window a11y-test" \
-      < /dev/null > "$tmp/contrast" 2>/dev/null
-    st=$?; set -e
-    [ $st = 1 ] && grep -q ': text not found, but nothing where it can be' "$tmp/contrast" \
-      && ok "a11y: contrast --strict fails what fails, where nothing else is measured" \
-      || { fail "a11y: contrast --strict, lone ($st)"; cat "$tmp/contrast"; }
-    # --strict fails what isn't measured (GTK 4's edges), but rows
-    # scrolled out of view stay notes, as GTK 3 and browsers say nothing
-    # of theirs.
-    "$sb" run --a11y -- sh -c "'$app' long down & '$sb' a11y contrast --strict --edges 3 --json --window a11y-test" \
-      < /dev/null > "$tmp/contrast.json" 2>/dev/null
-    python3 -c "import json, sys; j = json.load(open(sys.argv[1]))
-assert j['problems'] and not any('not shown' in p['problem'] for p in j['problems']), j
-assert j['notes'] and all('not shown' in n['note'] for n in j['notes']), j" "$tmp/contrast.json" \
-      && ok "a11y: contrast --strict fails what isn't measured, not rows scrolled out of view" \
-      || { fail "a11y: contrast --strict, scrolled"; cat "$tmp/contrast.json"; }
+    # GTK's scrolled list: rows scrolled out of view, which GTK calls
+    # showing, above the list but in the window, and below the window,
+    # said not shown, once it's scrolled.
+    "$sb" run --a11y -- sh -c "'$app' long down & '$sb' wait window a11y-test >/dev/null &&
+      sleep 1 && '$sb' a11y contrast --window a11y-test" \
+      < /dev/null > "$tmp/contrast" 2>&1 || true
+    [ "$(grep -c '/label\[\(2\|199\)\]: text not measured: not shown (scrolled out of view, or hidden)$' "$tmp/contrast")" = 2 ] \
+      && ok "a11y: contrast, GTK 4: rows scrolled out of view are said not shown" \
+      || { fail "a11y: contrast, GTK 4, rows scrolled out of view"; cat "$tmp/contrast"; }
   fi
   # Before 4.14, GTK 4 says where a widget's content is: measured there,
   # faint labels in frames, one GTK can't pick, one under an overlay's
@@ -1814,157 +1957,15 @@ assert j['notes'] and all('not shown' in n['note'] for n in j['notes']), j" "$tm
       && ok "a11y: contrast, GTK 4 from 4.14: text where it's found, a stack's too; not a popover or an edge, said" \
       || { fail "a11y: contrast, GTK 4 from 4.14 ($st)"; cat "$tmp/contrast"; }
   fi
-  # A GTK 4 graphic is measured where text found near it was moved to, if
-  # no container between them has room (padding, or not) and something's
-  # drawn there: its own colors, the CSS's (gtk4_window.py anchored). Not
-  # where nothing's drawn, or only an icon off its middle, nor partly
-  # scrolled out, as GTK says or as it's drawn; through a box with no
-  # room, as if it weren't there; a blink, both its colors.
-  if [ "$minor" -gt 14 ] || { [ "$minor" = 14 ] && [ "$micro" -ge 6 ]; }; then
-    "$sb" run --a11y -- sh -c "'$here/gtk4_window.py' anchored & '$sb' wait window gtk4-anchored >/dev/null &&
-      sleep 1 && '$sb' a11y contrast --passes --window gtk4-anchored --json" > "$tmp/anchored" 2>/dev/null || true
-    python3 - "$tmp/anchored" <<'PY' && ok "a11y: contrast, GTK 4 graphics where text found near them puts them, if certain" \
-      || { fail "a11y: contrast, GTK 4 graphics placed by text found near them"; cat "$tmp/anchored"; }
-import json, re, sys
-got = json.load(open(sys.argv[1]))
-said = {n["name"]: n.get("problem") or n.get("contrast") or n.get("note")
-        for k in ("problems", "passes", "notes") for n in got[k]}
-def near(line, fore, back):
-    c = re.search(r"(#[0-9a-f]{6}) on (#[0-9a-f]{6})", line or "")
-    return c and all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= 8
-                     for a, b in zip(c.groups(), (fore, back)) for i in (1, 3, 5))
-moved = "; moved 7,9 px, as text found near it was"
-bad = [m for m, ok in [
-    ("Faint", near(said.get("Faint"), "#b0b0b0", "#c0c0c0") and said["Faint"].startswith("graphics 1.")
-     and said["Faint"].endswith(moved) and "where text found near it was moved to" in next(
-         n.get("why", "") for n in got["problems"] if n["name"] == "Faint")),
-    ("Dark", near(said.get("Dark"), "#101010", "#e0e0e0") and said["Dark"].startswith("graphics passes")
-     and said["Dark"].endswith(moved)),
-    ("Nested", near(said.get("Nested"), "#101010", "#e0e0e0")
-     and said["Nested"].startswith("graphics passes") and said["Nested"].endswith(moved)),
-    ("Over", said.get("Over") == "graphics not measured: GTK 4 reports its position wrong "
-     "(partly out of view)"),
-    ("Blank", said.get("Blank") == "graphics not measured: GTK 4 reports its position wrong "
-     "(nothing drawn where text near it puts it)"),
-    ("Aside", said.get("Aside") == "graphics not measured: GTK 4 reports its position wrong "
-     "(no control drawn where text near it puts it)"),
-    ("Away", said.get("Away") == "graphics not measured: GTK 4 reports its position wrong "
-     "(partly out of view)"),
-    ("Pulse", (said.get("Pulse") or "").startswith("graphics changing:"))] if not ok]
-print(*bad, *[f"{k}: {v}" for k, v in said.items()], sep="\n")
-sys.exit(bool(bad))
-PY
-    # With no text near to go by, where it's found drawn within the room
-    # its containers have, as most of its siblings are: an icon off its
-    # middle where they are, but not one far off it; none where they don't
-    # agree, or most aren't found, so far in that a neighbor could be
-    # found for it, or partly scrolled out.
-    python3 - "$tmp/anchored" <<'PY' && ok "a11y: contrast, GTK 4 graphics where they and their siblings are found drawn" \
-      || { fail "a11y: contrast, GTK 4 graphics found drawn"; cat "$tmp/anchored"; }
-import json, re, sys
-got = json.load(open(sys.argv[1]))
-said = {n["name"]: n.get("problem") or n.get("contrast") or n.get("note")
-        for k in ("problems", "passes", "notes") for n in got[k]}
-def at(name, dx, dy, fore="#101010", back="#e0e0e0", problem=False):
-    line = said.get(name) or ""
-    c = re.search(r"(#[0-9a-f]{6}) on (#[0-9a-f]{6})", line)
-    return (c and all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= 8
-                      for a, b in zip(c.groups(), (fore, back)) for i in (1, 3, 5))
-            and line.startswith("graphics 1." if problem else "graphics passes")
-            and line.endswith(f"; moved {dx},{dy} px, as found drawn where it can be"))
-def noted(name, why):
-    return said.get(name) == f"graphics not measured: GTK 4 reports its position wrong ({why})"
-bad = [m for m, ok in [
-    ("Beside", at("Beside", 7, 9)),
-    ("Up", at("Up", 12, 9)), ("Shut", at("Shut", 12, 9)), ("Even", at("Even", 12, 9)),
-    ("Low", at("Low", 12, 9, back="#f6f5f4")),
-    ("Askew", noted("Askew", "not found drawn where it can be")),
-    ("Lone", noted("Lone", "not found drawn where it can be")),
-    ("Left", noted("Left", "not found drawn where it can be")),
-    ("Right", noted("Right", "not found drawn where it can be")),
-    ("Pale", at("Pale", 12, 9, "#b0b0b0", "#c0c0c0", problem=True)
-     and "where it and most of its siblings are found drawn" in next(
-         n.get("why", "") for n in got["problems"] if n["name"] == "Pale")),
-    ("Bold", at("Bold", 12, 9)),
-    ("Hid", noted("Hid", "partly out of view")), ("Roomy", at("Roomy", 7, 9)),
-    ("Roomier", noted("Roomier", "too much room round it to find it"))] if not ok]
-print(*bad, *[f"{k}: {v}" for k, v in said.items()], sep="\n")
-sys.exit(bool(bad))
-PY
-    # An edge where it's found framed exactly, at the move most of its
-    # siblings are found at (gtk4_window.py edged): one framed where a
-    # sibling of its size is too, a faint one, a thick one, a wide one. Not
-    # one drawn flat; nor framed elsewhere than most, or where no move has
-    # most; nor where another control can be; nor focused, its ring on its
-    # edge; nor a field's faint edge, as what it's in might draw one; nor
-    # one partly scrolled out; nor a flat one beside a disabled one.
-    "$sb" run --a11y -- sh -c "'$here/gtk4_window.py' edged & '$sb' wait window gtk4-edged >/dev/null &&
-      sleep 1 && '$sb' a11y contrast --edges 3 --passes --window gtk4-edged --json" > "$tmp/edged" 2>/dev/null || true
-    python3 - "$tmp/edged" <<'PY' && ok "a11y: contrast --edges, GTK 4 where found framed exactly, as most of its siblings are" \
-      || { fail "a11y: contrast --edges, GTK 4 found framed"; cat "$tmp/edged"; }
-import json, sys
-got = json.load(open(sys.argv[1]))
-said = {n["name"]: n for k in ("problems", "passes", "notes") for n in got[k]
-        if (n.get("problem") or n.get("contrast") or n.get("note")).startswith("edge")}
-def at(name, edge="#404040", problem=False):
-    line = (said.get(name) or {}).get("problem" if problem else "contrast") or ""
-    return (line.startswith("edge 1." if problem else "edge passes at ")
-            and f"{edge} by #f0f0f0 " in line
-            and line.endswith("; moved 7,9 px, as found drawn where it can be"))
-def noted(name, why):
-    return (said.get(name) or {}).get("note") == \
-        f"edge not measured: GTK 4 reports its position wrong ({why})"
-apart = "its siblings found framed in different places"
-bad = [m for m, ok in [
-    ("Ok", at("Ok")), ("Apply", at("Apply")), ("Thick", at("Thick")),
-    ("Faintly", at("Faintly", "#d0d0d0", problem=True)
-     and "found framed exactly" in said["Faintly"].get("why", "")),
-    ("Plain", noted("Plain", "no edge found drawn where it can be")),
-    *[(n, noted(n, apart)) for n in ("Most", "More", "Shifted", "Further")],
-    ("Agree", at("Agree")), ("Also", at("Also")), ("Again", at("Again")),
-    ("Apart", noted("Apart", "found framed elsewhere than most of its siblings")),
-    ("Wide", at("Wide")),
-    *[(n, noted(n, "no edge found drawn where it can be")) for n in ("Tall", "Short", "Bevel")],
-    ("Typing", noted("Typing", "its focus ring is drawn on its edge")),
-    ("Pale field", noted("Pale field", "its own edge is faint, and what it's in can't be placed")),
-    ("Twin", noted("Twin", "found framed in more than one place")),
-    *[(n, noted(n, "found framed where another control can be")) for n in ("Hover", "Off")],
-    ("Hid", noted("Hid", "partly out of view"))] if not ok]
-print(*bad, *[f"{k}: {v.get('problem') or v.get('contrast') or v.get('note')}"
-              for k, v in said.items()], sep="\n")
-sys.exit(bool(bad))
-PY
-    # Text found in two places, one inside where another's text is found
-    # (gtk4_window.py owned): taken at the other, "tick" passing and "dim"
-    # failing, as any found once. Not the first "pair", whose other place
-    # is the second's, not taken; nor the second, whose other place is in
-    # "unpair", as looked for again at the one left, the first's room
-    # reaches it. And text another node holds too, found where only that
-    # one's room reaches as well: "Same" passing and "Pale" failing.
-    "$sb" run --a11y -- sh -c "'$here/gtk4_window.py' owned & '$sb' wait window gtk4-owned >/dev/null &&
-      sleep 1 && '$sb' a11y contrast --passes --window gtk4-owned --json" > "$tmp/owned" 2>/dev/null || true
-    python3 - "$tmp/owned" <<'PY' && ok "a11y: contrast, GTK 4 text found where another's is found is taken at its other place" \
-      || { fail "a11y: contrast, GTK 4 text where another's is found"; cat "$tmp/owned"; }
-import json, sys
-got = json.load(open(sys.argv[1]))
-said = {(n["name"], n["path"].split("/")[-2]): n.get("contrast") or n.get("problem") or n.get("note")
-        for k in ("problems", "passes", "notes") for n in got[k] if n["role"] == "label"}
-def passes(name, parent):
-    line = said.get((name, parent), "")
-    return line.startswith("text passes at ") and "#101010 on #f0f0f0" in line
-def fails(name, parent):
-    line = said.get((name, parent), "")
-    return line.startswith("text 1.") and "#c8c8c8 on #f0f0f0" in line and "at best" not in line
-bad = [m for m, ok in [
-    ("tick", passes("tick", "check box[0]")), ("dim", fails("dim", "check box[0]")),
-    ("first pair", "matches elsewhere too" in said.get(("pair", "check box[0]"), "")),
-    ("second pair", "matches elsewhere too, in \"unpair\"" in said.get(("pair", "check box[1]"), "")),
-    ("Same", passes("Same", "panel[3]")), ("Pale", fails("Pale", "panel[4]"))] if not ok]
-print(*bad, *[f"{k}: {v}" for k, v in said.items()], sep="\n")
-sys.exit(bool(bad))
-PY
+  sb=$live_sb
+  same=$(grep -c '^same ' "$tmp/replayed/said" 2>/dev/null || true)
+  if [ "${same:-0}" -gt 0 ] && ! grep -q '^differs ' "$tmp/replayed/said"; then
+    ok "a11y: contrast --from says what each of $same live runs that saved it did, GTK 4's measured from what was read"
   else
-    echo "skip  a11y: contrast, GTK 4 graphics placed by text found near them: GTK 4.$minor.$micro, before 4.14.6"
+    fail "a11y: contrast --from, against each live run"
+    for d in $(sed -n 's/^differs //p' "$tmp/replayed/said" 2>/dev/null); do
+      { diff "$d/out" "$d/fout"; diff "$d/err" "$d/ferr"; } || true
+    done
   fi
   # A program that doesn't answer, stopped: each command that reads the
   # tree says so, by 1 s past its timeout, from the command line and
@@ -1978,8 +1979,8 @@ timed() {
   "$here/gtk4_window.py" & app=$!
   "$sb" wait node Save >/dev/null || { echo "9999 0 no window" >> "$out"; return; }
   kill -STOP $app
-  s=$(date +%s%N); "$@" > "$out.got" 2>&1; st=$?
-  echo "$(( ($(date +%s%N) - s) / 1000000 )) $st $app $*: $(tail -1 "$out.got")" >> "$out"
+  s=$("$here/ms.sh"); "$@" > "$out.got" 2>&1; st=$?
+  echo "$(($("$here/ms.sh") - s)) $st $app $*: $(tail -1 "$out.got")" >> "$out"
 }
 speak=$(command -v orca >/dev/null && echo "a11y speak")
 for w in "" gtk4-old; do
@@ -2041,8 +2042,8 @@ cut() {   # NAME COMMAND...: a fresh trap ($focused), its tree saved, armed, the
     || { echo "$1 99999 0 0 0" >> "$out"; return; }
   kill -USR1 $app; sleep 0.2
   name=$1; shift
-  s=$(date +%s%N); "$@" > "$out.$name" 2>&1; st=$?
-  echo "$name $(( ($(date +%s%N) - s) / 1000000 )) $st $app $(grep -c stopped "$out.log")" >> "$out"
+  s=$("$here/ms.sh"); "$@" > "$out.$name" 2>&1; st=$?
+  echo "$name $(($("$here/ms.sh") - s)) $st $app $(grep -c stopped "$out.log")" >> "$out"
 }
 cut tree "$sb" a11y tree --timeout 3
 cut lint "$sb" a11y lint --timeout 3
@@ -2092,13 +2093,14 @@ A11Y_NAME=Editor "$here/window.py" Document trap "$out.a" & a=$!
 "$sb" wait gone After --window Editor --timeout 5 2> "$out.open" & w=$!
 sleep 2; kill -USR1 $a
 wait $w; echo "open $?" >> "$out"
-kill -CONT $a; kill $a
+# Each gone before the next comes: one dying has its After yet.
+kill -CONT $a; kill $a; wait $a
 A11Y_NAME=Editor "$here/window.py" Document trap "$out.a" & a=$!
 "$sb" wait node After --window Editor >/dev/null || exit
 "$sb" wait gone After --window Editor --timeout 5 2> "$out.apart" & w=$!
 sleep 2; kill -USR1 $a; kill $b
 wait $w; echo "apart $?" >> "$out"
-kill -CONT $a; kill $a
+kill -CONT $a; kill $a; wait $a
 command -v xdotool >/dev/null || exit
 A11Y_NAME=Editor "$here/window.py" Document trap "$out.s" & a=$!
 "$sb" wait window '^Document two$' >/dev/null && t=$(xdotool search --name '^Document two$') \
@@ -2108,7 +2110,7 @@ A11Y_NAME=Editor "$here/window.py" Document trap "$out.s" & a=$!
 sleep 2; kill -USR1 $a
 "$sb" wait file "$out.s" --timeout 5 && xdotool windowunmap "$t"
 wait $w; echo "same $?" >> "$out"
-kill -CONT $a; kill $a
+kill -CONT $a; kill $a; wait $a
 "$here/window.py" Editor trap "$out.c" & c=$!
 "$sb" wait node After --window Editor >/dev/null && "$sb" wait window '^Editor two$' >/dev/null \
   && xdotool search --name '^Editor two$' windowunmap || exit
@@ -2116,7 +2118,7 @@ kill -CONT $a; kill $a
 sleep 2; kill -USR1 $c
 "$sb" wait file "$out.c" --timeout 5 && xdotool search --name '^Editor$' windowunmap
 wait $w; echo "own $?" >> "$out"
-kill -CONT $c; kill $c
+kill -CONT $c; kill $c; wait $c
 EOF
   : > "$tmp/paired"
   "$sb" run --a11y -- sh "$tmp/paired.sh" "$sb" "$here" "$tmp/paired" >/dev/null 2>&1 || true
@@ -2181,13 +2183,13 @@ END
   "$sb" wait window $w >/dev/null
   [ $how = calm ] || kill -USR1 $app
   [ $t = 1 ] || { "$sb" wait stable >/dev/null; echo "$(date +%s.%N) stable" >> "$log"; }
-  s=$(date +%s%N)
+  s=$("$here/ms.sh")
   case $how in
     py) PYTHONPATH="$here/.." python3 -c "import shotbox; print(shotbox.Screen().wait_idle(timeout=$t))" ;;
     pick) "$sb" wait idle --timeout $t --window 'plain|gtk4-block' ;;
     *) "$sb" wait idle --timeout $t ;;
   esac > "$log.out" 2>&1
-  echo "$(date +%s.%N) idle $? $(( ($(date +%s%N) - s) / 1000000 )) $app $(tail -1 "$log.out")" >> "$log"
+  echo "$(date +%s.%N) idle $? $(($("$here/ms.sh") - s)) $app $(tail -1 "$log.out")" >> "$log"
   kill $app $msg; wait $app
 done
 echo end >> "$out"
@@ -2563,8 +2565,13 @@ print(\"{2}x{3}+{0}+{1}\".format(*next(n for n in json.load(sys.stdin) if n[\"na
     && ok "a11y: wait match and change --ignore-node, a clock left out; wait match --click, where it matched" \
     || { fail "a11y: wait --ignore-node and --click"; cat "$tmp/clk-out" "$tmp/clk.log" "$tmp/clk-err"; }
   # wait node --state, --value and --count, and wait gone, on a window
-  # loading for a second; each giving up says what it saw.
-  "$sb" run --a11y -- sh -c "'$here/window.py' ld loading & '$sb' wait window ld >/dev/null &&
+  # loading for a second; each giving up says what it saw. The window's
+  # pid and when its wait began are kept with what's said, so one that
+  # doesn't answer can be told from another. A gone isn't taken from a
+  # program that doesn't answer, so it's waited for to answer first.
+  "$sb" run --a11y -- sh -c "'$here/window.py' ld loading & echo \"ld is pid \$!\"
+    '$sb' wait window ld >/dev/null && '$sb' wait node '^Save\$' --window ld >/dev/null &&
+    echo \"\$(date +%T.%3N) waiting for Loading to go\" &&
     '$sb' wait gone Loading --window ld --timeout 5 && '$sb' wait node '^Save\$' --state enabled --timeout 5 && '$sb' wait node Remember --state checked --timeout 5 &&
     '$sb' wait node Progress --value 100 --timeout 5 && '$sb' wait node '^Row [0-9]\$' --count 5 --timeout 5 > '$tmp/ld-rows' &&
     { '$here/window.py' bye & p=\$!; '$sb' wait window bye >/dev/null; { sleep 1; kill \$p; } &
@@ -2642,6 +2649,10 @@ from gi.repository import Adw; sys.exit(Adw.get_minor_version() < 6)'; then
   set +e; "$sb" run -- "$sb" a11y tree 2> "$tmp/err"; st=$?; set -e
   [ $st != 0 ] && grep -q -- "--a11y" "$tmp/err" && ok "a11y: without --a11y, no tree, and says why" \
     || fail "a11y: no bus: $st"
+  set +e; python3 "$here/check_test.py" "$sb" > "$tmp/check.log" 2>&1; st=$?; set -e
+  cat "$tmp/check.log"
+  fails=$((fails + $(grep -c '^FAIL' "$tmp/check.log" || true)))
+  [ $st = 0 ] || grep -q "^FAIL" "$tmp/check.log" || fail "check_test.py: status $st"
   # shotbox mcp: the protocol, and its tools on a session like these.
   set +e; python3 "$here/mcp_test.py" "$sb" > "$tmp/mcp.log" 2>&1; st=$?; set -e
   grep -E '^(ok|FAIL) ' "$tmp/mcp.log" | sed 's/^\(....  \)/\1mcp: /'
@@ -2719,6 +2730,34 @@ scrolled() {
 }
 scrolled && ok "scroll: down and right, then back" \
   || fail "scroll: $(cat "$tmp/list-there" "$tmp/list" 2>/dev/null)"
+# A click that's to change something, on X11 and, where there's sway, Wayland.
+set +e; python3 "$here/expect_test.py" "$sb" $(command -v sway >/dev/null && command -v grim >/dev/null && echo --wayland) \
+  > "$tmp/expect.log" 2>&1; st=$?; set -e
+cat "$tmp/expect.log"
+fails=$((fails + $(grep -c '^FAIL' "$tmp/expect.log" || true)))
+[ $st = 0 ] || grep -q "^FAIL" "$tmp/expect.log" || fail "expect_test.py: status $st"
+# A toolkit's drag and drop, which has to see the pointer on its way: a row
+# of a GTK 4 list, dropped beside it.
+dropped() {
+  : > "$tmp/dropped"
+  "$sb" run "$@" -- sh -c "'$here/dnd.py' > '$tmp/dropped' & '$sb' wait window dnd >/dev/null &&
+    '$sb' wait stable --window dnd && '$sb' drag 100 100 300 100 --window dnd &&
+    '$sb' wait line '^dropped Row\$' '$tmp/dropped' --from-start --timeout 5" >/dev/null
+}
+# One stopped midway lets go of the button.
+drag_stopped() {
+  : > "$tmp/drag.log"
+  "$sb" run "$@" -- sh -c "'$here/held.py' held '$tmp/drag.log' &
+    '$sb' wait window held >/dev/null && '$sb' wait stable --window held || exit 1
+    '$sb' drag 50 50 90 90 --window held & drag=\$!
+    n=0; until grep -q '^press button1' '$tmp/drag.log' || [ \$n = 500 ]; do sleep 0.01; n=\$((n + 1)); done
+    kill \$drag; wait \$drag && exit 1
+    '$sb' wait line '^release button1' '$tmp/drag.log' --from-start --timeout 5" >/dev/null 2>"$tmp/err"
+}
+drag_stopped && ok "drag: stopped midway, it lets go" || fail "drag stopped: $(cat "$tmp/drag.log" "$tmp/err")"
+gtk4() { python3 -c 'import gi; gi.require_version("Gtk", "4.0")' 2>/dev/null; }
+if gtk4; then dropped && ok "drag: a GTK 4 drag and drop" || fail "drag: GTK 4: [$(cat "$tmp/dropped")]"
+else echo "skip  drag: a GTK 4 drag and drop: no GTK 4"; fi
 xwayland() { command -v Xwayland >/dev/null; }
 xwayland_skip() {
   [ "${SHOTBOX_WAYLAND-}" = required ] && fail "$1 skipped: no Xwayland" || echo "skip  $1: no Xwayland"
@@ -2737,6 +2776,10 @@ if command -v sway >/dev/null && command -v grim >/dev/null; then
   focus --wayland && ok "wayland: focus gives a window the keyboard" || fail "wayland: focus"
   scrolled --wayland && ok "wayland: scroll: down and right, then back" \
     || fail "wayland: scroll: $(cat "$tmp/list-there" "$tmp/list" 2>/dev/null)"
+  drag_stopped --wayland && ok "wayland: drag: stopped midway, it lets go" \
+    || fail "wayland: drag stopped: $(cat "$tmp/drag.log" "$tmp/err")"
+  if gtk4; then dropped --wayland && ok "wayland: drag: a GTK 4 drag and drop" \
+    || fail "wayland: drag: GTK 4: [$(cat "$tmp/dropped")]"; fi
   export TMPDIR=$wl
   out=$(WAYLAND_DISPLAY=outside DISPLAY=:0 "$sb" run --wayland -- \
     sh -c 'echo "W=$WAYLAND_DISPLAY D=${DISPLAY-} S=$SWAYSOCK R=$XDG_RUNTIME_DIR"')
@@ -2822,8 +2865,13 @@ if command -v sway >/dev/null && command -v grim >/dev/null; then
   chords "$tmp/wl-chords.log" --wayland \
     && ok "wayland: shift in a chord: the shifted symbol, and back-tab" || fail "wayland: shift chords"
   got=$(held "$tmp/wl-held.log" --wayland)
-  [ "$got" = "$want_held" ] && [ "$(held_for "$tmp/wl-held.log")" -ge 35 ] \
-    && ok "wayland: key and click --hold" || fail "wayland: hold: $got(a for $(held_for "$tmp/wl-held.log")0 ms)"
+  click=$(clicked "$tmp/wl-held.log")
+  [ "$got" = "$want_held" ] && [ "$(held_for "$tmp/wl-held.log")" -ge 35 ] && [ "$click" -ge 40 ] \
+    && ok "wayland: key and click --hold; a plain click held 40 ms or more" \
+    || fail "wayland: hold: $got(a for $(held_for "$tmp/wl-held.log")0 ms, click $click ms)"
+  got=$(again "$tmp/wl-again.log" --wayland)
+  [ "${got% *}" -ge 9 ] && [ "${got#* }" -ge 10 ] && ok "wayland: a key let go isn't pressed again for 10 ms, however it's pressed" \
+    || fail "wayland: again: of $got (releases, least ms): $(tr '\n' ' ' < "$tmp/wl-again.log")"
   down "$tmp/wl-down.log" --wayland && ok "wayland: key --down, then --up: held between commands, Shift alone too" \
     || fail "wayland: --down, --up: $(tr '\n' ' ' < "$tmp/wl-down.log")"
   set +e; "$sb" run --wayland -- "$sb" click 1 1 --down 2> "$tmp/err"; st=$?; set -e
@@ -3717,11 +3765,40 @@ else
   echo "skip  the declarations: no TypeScript (npm install)"
 fi
 
+#: part targets
+suite targets_test
+suite browser_target_test
+suite findings_test
+suite device_test
+suite android_target_test
+suite walk_test "quick chrome"
+
+#: part walk
+suite walk_test "fails pages"
+
+#: part replay
+suite replay_test
+
 #: part mutate
 browser mutate "mutated, in a browser"
 
+#: part before-after
+browser before-after "before and after, in a browser"
+
+#: part before-after-pages
+browser before-after-pages "before and after, page by page, in a browser"
+
+#: part taps
+browser sweep "sweep, in a browser"
+browser taps "taps, in a browser"
+
 #: part browser
 browser browser "browser helpers"
+browser flows "flow files, checked"
+browser flows-layout "flow drawings, laid out"
+browser flows-page "flow documents, in a browser"
+browser layout "layout, in a browser"
+browser spots "spots, in a browser"
 # wait idle and a browser: Chromium answers, but its page can't be asked,
 # and that's said: by its document with --a11y, by its child processes
 # without, or when it keeps off the bus. Here, where Playwright's Chromium

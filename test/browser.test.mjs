@@ -21,11 +21,13 @@ import { after, before, test } from 'node:test';
 
 import { dress, film, frames, gif, pageErrors, sealed, steady } from '../node/index.mjs';
 
-let chromium = null, why = false;
+let chromium = null, why = false, fox = null;
 
 try
 {
-    ({ chromium } = await import('playwright'));
+    const { chromium: c, firefox } = await import('playwright');
+    chromium = c;
+    fox = await fs.access(firefox.executablePath()).then(() => firefox.executablePath(), () => null);
     await fs.access(chromium.executablePath());
 }
 catch (e)
@@ -414,7 +416,7 @@ test('Chromium on an --a11y session: its tree, a click by name or by its action,
         'run', '--a11y', '--',
         'node', path.join(here, 'a11y_browser.mjs'), shotbox,
     ], { encoding: 'utf8' });
-    const { tree, clicked, pressed, picked, below, contrast, ignored, behind, field, typedLint, typedTree, runs, fading, walk, around, long, further, nearest, ends, said, hint, whole, crash } = JSON.parse(out);
+    const { tree, clicked, pressed, picked, below, contrast, ignored, behind, field, typedLint, typedTree, runs, fading, walk, around, long, further, nearest, ends, said, hint, whole, crash, replays } = JSON.parse(out);
 
     assert.match(tree, /button "Save"/);
     /* Scrolled out of view: not showing, but still in a page's tree. */
@@ -514,6 +516,18 @@ test('Chromium on an --a11y session: its tree, a click by name or by its action,
     assert.equal(crash.status, 0, crash.err);
     assert.match(crash.err, /"a11y-crashed.*": no page in the browser's accessible tree \(a crashed tab/);
     assert.match(crash.out, /button "Save"/);
+    /* contrast --from what --save wrote, outside the session, says what
+       the live run did; nothing saved but its pictures has what's typed
+       in a field (a contenteditable's text is its nodes' names, in any
+       tree). */
+    assert.deepEqual(Object.keys(replays).sort(),
+                     ['a11y-fading', 'a11y-modal', 'a11y-still', 'a11y-unshown', 'faint', 'typed']);
+    for (const [key, { live, from, typed }] of Object.entries(replays))
+    {
+        assert.ok(live.out, `${key}: ${live.err}`);
+        assert.deepEqual(from, live, key);
+        assert.ok(!typed || ['a11y-fading', 'a11y-still'].includes(key), key);
+    }
 });
 
 test('Firefox on an --a11y session: contrast by the runs of a node\'s own text',
@@ -557,7 +571,8 @@ test('Firefox on an --a11y session: contrast by the runs of a node\'s own text',
             firefox --kiosk --new-instance --profile "$1/profile" --width 1280 --height 900 \
               "file://$1/page.html" 2>/dev/null &
             "$0" wait node '^Faint words$' --window 'a11y-firefox.*' --timeout 60 >/dev/null
-            "$0" a11y contrast --json --passes --window 'a11y-firefox.*'; kill $!`, shotbox, dir],
+            "$0" a11y contrast --json --passes --window 'a11y-firefox.*' --save "$1/saved"
+            kill $!`, shotbox, dir],
                               { encoding: 'utf8' });
 
         assert.ok(got.stdout.trim(), `contrast said nothing (status ${got.status}): ${got.stderr}`);
@@ -610,6 +625,13 @@ test('Firefox on an --a11y session: contrast by the runs of a node\'s own text',
                 assert.match(what, look, `${id} ${list} ${text}`);
             }
         }
+        /* From what it saved, outside the session, the same. */
+        const from = spawnSync(shotbox, ['a11y', 'contrast', '--json', '--passes', '--from',
+                                         path.join(dir, 'saved')],
+                               { encoding: 'utf8', env: { PATH: process.env.PATH } });
+
+        assert.equal(from.stdout, got.stdout, from.stderr);
+        assert.equal(from.status, 0, from.stderr);
     }
     finally
     {
@@ -649,6 +671,354 @@ test('Firefox on an --a11y session: a check box inside its <label> clicked by it
         {
             assert.match(got.stdout, new RegExp(`^ +check box "${name}" \\[.*\\bchecked\\]$`, 'm'));
         }
+    }
+    finally
+    {
+        await fs.rm(dir, { recursive: true, force: true });
+    }
+});
+
+/* Chromium names one itself, and Firefox says the first thing asked about has
+   no size. */
+const BROWSERS = [
+    ['Chromium', why, `"${chromium?.executablePath()}" --no-sandbox --no-first-run --user-data-dir="$1/profile" --app=`],
+    ['Firefox', spawnSync('sh', ['-c', 'command -v firefox']).status && 'no Firefox',
+     'firefox --kiosk --new-instance --profile "$1/profile" '],
+];
+for (const [name, no, start] of BROWSERS)
+{
+    test(`${name} on an --a11y session: lint finds a picture with no alt, and lets one with it be`,
+         { skip: no || atspi() }, async () =>
+    {
+        const shotbox = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'bin', 'shotbox');
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-'));
+        const src = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22200%22 height=%22200%22/%3E';
+
+        await fs.writeFile(path.join(dir, 'page.html'), `<title>a11y-alt</title><h1>Pictures</h1>
+            <img id="none" src="${src}"><img alt="A cat" src="${src}">`);
+        try
+        {
+            const got = spawnSync(shotbox, ['run', '--a11y', '--', 'sh', '-c', `
+                mkdir "$1/profile"
+                ${start}"file://$1/page.html" >/dev/null 2>&1 &
+                "$0" wait node '^A cat$' --window 'a11y-alt.*' --timeout 60 >/dev/null
+                "$0" a11y lint --window 'a11y-alt.*'
+                st=$?
+                "$0" a11y tree --json --window 'a11y-alt.*' > "$1/tree.json"
+                "$0" a11y diff "$1/tree.json" --window 'a11y-alt.*' >&2
+                [ $? -lt 2 ] && echo compared >&2
+                kill $!; exit $st`, shotbox, dir], { encoding: 'utf8' });
+
+            assert.match(got.stdout, /^\S.*\/image\[\d+\]: image with no name .*  <- img#none\n$/, got.stderr);
+            assert.equal(got.status, 1);
+            /* Nor does it change between a saved tree and the live one. */
+            assert.match(got.stderr, /^compared$/m);
+            assert.doesNotMatch(got.stderr, /image/);
+            const from = spawnSync(shotbox, ['a11y', 'lint', '--from', path.join(dir, 'tree.json')], { encoding: 'utf8' });
+
+            assert.deepEqual([from.status, from.stdout], [1, got.stdout]);
+        }
+        finally
+        {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+}
+
+/* A new profile for Firefox, whose Mozilla builds open their Terms of Use over
+   the page in one, which leaves it out of the tree. */
+const profile = async (dir) =>
+{
+    await fs.mkdir(path.join(dir, 'profile'));
+    await fs.writeFile(path.join(dir, 'profile', 'user.js'), ['termsofuse.bypassNotification', 'datareporting.policy.dataSubmissionPolicyBypassNotification']
+        .map((name) => `user_pref("${name}", true);\n`).join(''));
+};
+
+/* Playwright's Firefox marks the page's button focused as Tab comes into it, but
+   leaves its toolbar's marked too, and the keys there; and from the page into an
+   iframe, only the mark. Only it does, so nothing is said to be skipped where it
+   isn't installed. */
+if (fox)
+    test('Playwright\'s Firefox on an --a11y session: check walks from the toolbar into the page, and through its iframes', { skip: atspi() }, async () =>
+    {
+        const shotbox = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'bin', 'shotbox');
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-'));
+
+        await profile(dir);
+        await fs.writeFile(path.join(dir, 'page.html'), `<!doctype html><title>a11y-three</title>
+            <style>button:focus { outline: 3px solid #06c } #none:focus { outline: none }</style>
+            <button>First</button> <button id="none">Second</button>
+            <iframe srcdoc="<button>One</button>"></iframe>
+            <iframe srcdoc="<style>button:focus { outline: none }</style><button>Two</button>"></iframe> <button>Third</button>`);
+        try
+        {
+            const got = spawnSync(shotbox, ['run', '--a11y', '--', 'sh', '-c', `
+                "$2" --new-instance --profile "$1/profile" "file://$1/page.html" >/dev/null 2>&1 &
+                "$0" wait node '^Third$' --window 'a11y-three.*' --timeout 60 >/dev/null &&
+                "$0" focus 'a11y-three.*' && "$0" key ctrl+l &&
+                "$0" wait node Search --window 'a11y-three.*' --state focused >/dev/null &&
+                "$0" check --window 'a11y-three.*' --skip name --json
+                st=$?; kill $!; exit $st`, shotbox, dir, fox], { encoding: 'utf8' });
+
+            assert.equal(got.status, 1, got.stderr);
+            const { problems, unchecked } = JSON.parse(got.stdout);
+            /* The address bar's suggestions are over some of the page's text. */
+            assert.deepEqual([problems.filter((n) => n.check === 'focus').map((n) => [n.name, n.problem.split(':')[0]]), unchecked], [[['Second', 'focus not shown'], ['Two', 'focus not shown']], {}]);
+        }
+        finally
+        {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+
+/* What moves between being read and pictured, which no timer hits each time, is
+   moved as the picture is asked for, by a key: one for each thing to happen. */
+const EDGES = ['--edges', '3'];
+const AS_IT_IS = { still: 'fails', dark: 'passes', faint: 'fails', field: 'passes' };
+const LOOKS = [
+    /* what, each look's keys (as it begins/as its picture's asked for/as it ends),
+       how many looks there are, and what's said otherwise than of a still page */
+    ['nothing moves', ['//'], 1, {}],
+    ['all that can move does once', ['/MOVES/', '//'], 2, {}],
+    ['some move each time, and a still one that fails turns black', ['/def/', 'b/def/'], 2, { dark: 'moved', field: 'moved' }],
+    ['of what moved, one is gone by the second look and a failing one moves away in it, and a still one that fails is gone', ['/df/', 'gh/F/'], 2, { dark: 'moved' }],
+    ['the window is gone by the second look', ['/de/', 'gone//'], 2, { dark: 'moved once', field: 'moved once' }],
+    ['a slow look', ['/d/'], 1, { dark: 'moved once' }, { how: 'SLOW = 0' }],
+    ['no time before the watchdog', ['/df/'], 1, { dark: 'moved once' }, { how: 'ENDS = 0' }],
+    ['one moves, and the program hangs', ['/d/STOP'], 1, { dark: 'fails' }],
+    ['a field moves, with no edges asked for till --from', ['/e/'], 1, { field: 'moved once' }, { from: EDGES }],
+    /* As Firefox does now and then. */
+    ['a page\'s field is placed only once it\'s asked again', ['//'], 1, {}, { web: true, how: `place = (lambda place, asked: lambda at, n, *more: None
+        if n.name == "field words" and not asked and not asked.append(1) else place(at, n, *more))(a11y.place, [])` }],
+];
+/* In a page: a text wraps anew, one is replaced by one like it, a sliver of one is
+   left where it was, and a list steps by a row, a failing one where a black one was.
+   Of what's replaced, Chromium says it's nowhere, and Firefox nothing. */
+const PAGE_MOVES = 'defwxsm', PAGE_REPLACED = { again: /^(fails|fails,moved)$/ };
+const PAGE_IS = { wrap: 'fails', again: 'fails', sliver: 'passes', upper: 'passes', lower: 'fails', last: 'passes' };
+const GTK3 = `
+import gi, os
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk
+w = Gtk.Window(title="a11y-moves gtk")
+w.set_default_size(600, 500)
+css = Gtk.CssProvider()
+css.load_from_data(b"window { background: #fff } label { color: #000 } .faint { color: #ccc } entry { background: #fff; border: 2px solid #000; border-radius: 0; box-shadow: none }")
+Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css, 900)
+f, at = Gtk.Fixed(), {"still": 20, "dark": 80, "faint": 300, "field": 420}
+all = {id: Gtk.Entry(can_focus=False) if id == "field" else Gtk.Label(label=f"{id} words") for id in at}
+all["field"].get_accessible().set_name("field words")
+all["still"].get_style_context().add_class("faint")
+all["faint"].get_style_context().add_class("faint")
+def down(id, by):
+    f.move(all[id], 20, f.child_get_property(all[id], "y") + by)
+def reset():
+    for id, y in at.items():
+        f.move(all[id], 20, y)
+        all[id].show()
+    all["still"].get_style_context().add_class("faint")
+does = {"r": reset, "d": lambda: down("dark", 40), "f": lambda: down("faint", 1), "F": lambda: down("faint", 40), "e": lambda: down("field", 40),
+        "b": lambda: all["still"].get_style_context().remove_class("faint"), "g": all["still"].hide, "h": all["dark"].hide}
+for id, y in at.items():
+    f.put(all[id], 20, y)
+w.add(f)
+w.connect("key-press-event", lambda _, e: does.get(chr(e.keyval), lambda: None)())
+w.show_all()
+Gtk.main()
+`;
+for (const [name, no, start, is, moves, replaced] of [
+    ...BROWSERS.map(([n, no, s]) => [n, no, `${s}"file://$1/page.html"`, { ...AS_IT_IS, ...PAGE_IS }, PAGE_MOVES, PAGE_REPLACED]),
+    ['GTK 3', false, 'python3 "$1/app.py"', AS_IT_IS, 'def', {}],
+])
+    test(`${name} on an --a11y session: contrast looks again at what moved before its picture, and hides nothing it measured`,
+         { skip: no || atspi() }, async (t) =>
+    {
+        const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+        const shotbox = path.join(root, 'bin', 'shotbox');
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-')), its = LOOKS.filter(([, , , , o]) => !o?.web || is.wrap);
+
+        await profile(dir);
+        await fs.writeFile(path.join(dir, 'app.py'), GTK3);
+        await fs.writeFile(path.join(dir, 'page.html'), `<!doctype html><title>a11y-moves</title>
+            <style>body { margin: 0; background: #fff } main * { position: absolute; left: 20px; margin: 0; font: 16px/20px sans-serif }</style><main></main>
+            <script>
+            const main = document.querySelector('main'), $ = (id) => document.getElementById(id);
+            const p = (id, top, style = '') => '<p id="' + id + '" style="top:' + top + 'px;' + style + '">' + (id === 'wrap' ? 'wrap words '.repeat(6) : id + ' words') + '</p>';
+            const faint = 'color:#ccc';
+            const reset = () => { main.innerHTML = p('still', 20, faint) + p('dark', 80) + p('wrap', 160, faint + ';width:200px') + p('again', 100, faint + ';left:300px') + p('faint', 300, faint)
+                + p('sliver', 380) + '<input id="field" aria-label="field words" style="top:420px;border:2px solid #000;width:200px;height:26px">' + p('upper', 540) + p('lower', 580, faint) + p('last', 620); };
+            const down = (id, by) => { const s = $(id).style; s.top = parseInt(s.top) + by + 'px'; };
+            const does = { r: reset, d: () => down('dark', 40), f: () => down('faint', 1), F: () => down('faint', 40), e: () => down('field', 40), b: () => { $('still').style.color = '#000'; },
+                           g: () => $('still').remove(), h: () => $('dark').remove(), w: () => { $('wrap').style.width = '110px'; }, s: () => down('sliver', 15),
+                           x: () => { $('again').remove(); main.insertAdjacentHTML('beforeend', p('again', 140, faint + ';left:300px')); }, m: () => ['upper', 'lower', 'last'].forEach((id) => down(id, -40)) };
+            addEventListener('keydown', (e) => does[e.key]?.());
+            reset();
+            </script>`);
+        await fs.writeFile(path.join(dir, 'looks.py'), `
+import contextlib, io, json, math, os, signal, sys, time
+from shotbox import a11y
+from shotbox.screen import Screen, SessionError
+screen, window = Screen(), "a11y-moves.*"
+backend, raised, slow = screen.backend, a11y.raise_window, getattr(a11y, "SLOW", None)
+pixels, windows = backend.pixels, backend.windows
+pid = a11y.tree(window, 30)[0]._top.get_process_id()
+a11y.watchdog = lambda *_: None
+def press(keys):
+    if keys == "STOP":
+        return os.kill(pid, signal.SIGSTOP)
+    for k in keys:
+        was = pixels(screen.env)
+        screen.key(k)
+        screen.until(f"{k} to change the page", lambda: pixels(screen.env) != was, 10)
+def places():
+    return [n.bounds for n in a11y.tree(window, bounds=True)]
+def pictured(env):
+    backend.pixels = pixels
+    for k in keys[1]:
+        was = places()
+        press(k)
+        screen.until(f"the tree to say {k} moved something", lambda: places() != was, 10)
+    backend.windows = ended
+    return pixels(env)
+def ended(env):
+    backend.windows = windows
+    press(keys[2])
+    return windows(env)
+def look(s, w):
+    global looks, keys
+    keys = at[looks].split("/")
+    looks += 1
+    if keys[0] == "gone":
+        raise SessionError("no window")
+    raised(s, w)
+    press(keys[0])
+    time.sleep(0.5 * bool(keys[0]))   # Chromium says so a moment after
+    backend.pixels = pictured
+a11y.raise_window = look
+screen.focus_window(window)
+got = []
+for i, (at, how, args) in enumerate(json.loads(sys.argv[2])):
+    screen.key("r")
+    a11y.tree(window, 30)   # one that hung answers a while after it goes on
+    time.sleep(1)
+    looks, a11y.SLOW, a11y.ENDS = 0, slow, math.inf
+    exec(f"a11y.{how}" if how else "")
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out):
+            a11y.main(["contrast", "--passes", "--json", "--timeout", "2", "--window", window, "--save", f"{sys.argv[1]}/{i}", *args])
+    finally:
+        os.kill(pid, signal.SIGCONT)
+        backend.pixels, backend.windows = pixels, windows
+    got.append([looks, json.loads(out.getvalue())])
+print(json.dumps(got))
+`);
+        try
+        {
+            const got = spawnSync(shotbox, ['run', '--a11y', '--env', `PYTHONPATH=${root}`, '--', 'sh', '-c', `
+                ${start} >/dev/null 2>&1 &
+                "$0" wait node '^faint words$' --window 'a11y-moves.*' --timeout 60 >/dev/null
+                python3 "$1/looks.py" "$1" "$2"
+                st=$?; kill $!; exit $st`, shotbox, dir, JSON.stringify(its.map(([, at, , , o]) => [at.map((k) => k.replace('MOVES', moves)), o?.how ?? '', o?.from ? [] : EDGES]))], { encoding: 'utf8' });
+
+            assert.equal(got.status, 0, got.stderr);
+            const ran = JSON.parse(got.stdout);
+            for (const [i, [what, [first], looks, moved, o]] of its.entries())
+                await t.test(what, () =>
+                {
+                    const [looked, live] = ran[i];
+                    const from = (...args) => spawnSync(shotbox, ['a11y', 'contrast', '--passes', '--from', path.join(dir, `${i}`), ...args, ...(o?.from ?? EDGES)], { encoding: 'utf8' });
+                    const saved = JSON.parse(from('--json').stdout);
+                    const said = (id) => [...new Set(Object.entries(o?.from ? saved : live).flatMap(([list, those]) => those.filter((n) => (n.text ?? n.name).split(' ').includes(id) || n.dom?.id === id)
+                        .map((n) => ({ problems: 'fails', passes: 'passes', notes: /not looked at again$/.test(n.note) ? 'moved once' : /it moved while/.test(n.note) ? 'moved' : n.note })[list])))].join();
+
+                    const but = first === '/MOVES/' ? replaced : moved;
+
+                    assert.deepEqual(Object.fromEntries(Object.keys(is).map((id) => [id, but[id]?.test?.(said(id)) ? but[id] : said(id)])), { ...is, ...but }, JSON.stringify(live, null, 1));
+                    assert.equal(looked, looks);
+                    assert.equal(from().status, 1);
+                    if (!o?.from)
+                        assert.deepEqual(saved, live);
+                });
+        }
+        finally
+        {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+
+for (const [name, no, start] of BROWSERS)
+{
+    test(`${name} on an --a11y session: contrast that fails each time it's looked at is told, whatever moves`,
+         { skip: no || atspi() }, async () =>
+    {
+        const shotbox = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'bin', 'shotbox');
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-'));
+
+        await profile(dir);
+        await fs.writeFile(path.join(dir, 'page.html'), `<!doctype html><title>a11y-restless</title>
+            <style>body { background: #fff; color: #ccc; font: 16px/24px sans-serif } div { height: 60px }
+            button, input { background: #fff; color: #ccc; border: 2px solid #ddd }
+            @keyframes grow { to { padding-bottom: 12px } } @keyframes slide { to { transform: translateX(3px) } }
+            .grow { animation: grow 1.3s infinite alternate linear } .slide { animation: slide 1.3s infinite alternate linear }</style>
+            <div><button class="grow">Growing button</button></div><div><p class="grow">Growing words</p></div>
+            <div><input class="grow" aria-label="Growing field"></div><p class="slide">Sliding words</p>`);
+        try
+        {
+            const got = spawnSync(shotbox, ['run', '--a11y', '--', 'sh', '-c', `
+                ${start}"file://$1/page.html" >/dev/null 2>&1 &
+                "$0" wait node '^Growing button$' --window 'a11y-restless.*' --timeout 60 >/dev/null
+                "$0" check --skip focus --edges 3 --json --window 'a11y-restless.*'
+                st=$?; kill $!; exit $st`, shotbox, dir], { encoding: 'utf8' });
+
+            assert.equal(got.status, 1, got.stderr);
+            const { problems, notes } = JSON.parse(got.stdout);
+            assert.deepEqual(problems.filter((n) => n.path.includes('/document web[')).map((n) => `${n.text ?? n.name}: ${n.problem.split(' ')[0]}`).sort(),
+                ['Growing button: edge', 'Growing button: text', 'Growing field: edge', 'Growing words: text', 'Sliding words: text'], got.stdout);
+            assert.deepEqual(notes.filter((n) => n.path.includes('/document web[')), []);
+        }
+        finally
+        {
+            await fs.rm(dir, { recursive: true, force: true });
+        }
+    });
+}
+
+test('a11y lint of a page whose browser hangs once its tree is read: not all checked, and it waits once',
+     { skip: why || atspi() }, async () =>
+{
+    const root = path.join(path.dirname(new URL(import.meta.url).pathname), '..');
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'shotbox-test-'));
+
+    await fs.writeFile(path.join(dir, 'page.html'), '<title>a11y-hung</title>' + Array.from({ length: 20 }, (_, i) =>
+        `<img alt="Cat ${i}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="20" height="20">`).join(''));
+    await fs.writeFile(path.join(dir, 'hang.py'), `
+import json, os, signal, time
+from shotbox import a11y
+nodes = a11y.tree("a11y-hung.*", 30)
+pid = nodes[0]._top.get_process_id()
+os.kill(pid, signal.SIGSTOP)
+start = time.monotonic()
+try:
+    problems = a11y.lint(a11y.for_lint(a11y.atspi(), nodes))
+finally:
+    os.kill(pid, signal.SIGCONT)
+print(json.dumps([sum(n.role == "image" for n in nodes), len(problems), pid in a11y.CUT, time.monotonic() - start]))
+`);
+    try
+    {
+        const got = spawnSync(path.join(root, 'bin/shotbox'), ['run', '--a11y', '--env', `PYTHONPATH=${root}`, '--', 'sh', '-c', `
+            "$2" --no-sandbox --no-first-run --user-data-dir="$1/profile" --app="file://$1/page.html" >/dev/null 2>&1 &
+            "$0" wait node '^Cat 19$' --window 'a11y-hung.*' --timeout 60 >/dev/null; python3 "$1/hang.py"
+            st=$?; kill $!; exit $st`, path.join(root, 'bin/shotbox'), dir, chromium.executablePath()], { encoding: 'utf8' });
+
+        assert.equal(got.status, 0, got.stderr);
+        const [images, problems, noticed, took] = JSON.parse(got.stdout);
+
+        assert.deepEqual([images, problems, noticed], [20, 0, true]);
+        /* libatspi gives a program that just started 15 s; one wait a picture would be over a minute. */
+        assert.ok(took < 45, `${took} s`);
     }
     finally
     {

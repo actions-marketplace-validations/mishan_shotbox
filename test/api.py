@@ -57,8 +57,9 @@ def pointer(on, **session):
         s.capture(d / "hover.png", window="shotbox-button")
         check(x.compare(d / "rest.png", d / "hover.png") > 0, f"{on}: hovering the button shows")
         s.click(w[2] // 2, w[3] // 2, window="shotbox-button")
-        s.until("the click", lambda: (d / "clicks").exists(), timeout=5)
-        check((d / "clicks").read_text() == "clicked\n", f"{on}: a click reaches the button")
+        s.until("the click", lambda: (d / "clicks").exists() and (d / "clicks").read_text(), timeout=5)
+        got = (d / "clicks").read_text()
+        check(got == "clicked\n", f"{on}: a click reaches the button: {got!r}")
         s.capture(d / "parked.png", window="shotbox-button", park=True)
         check(x.compare(d / "rest.png", d / "parked.png") == 0,
               f"{on}: capture(park=True) takes it as if never hovered")

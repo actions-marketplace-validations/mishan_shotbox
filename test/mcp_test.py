@@ -27,9 +27,9 @@ from shotbox import mcp  # noqa: E402
 fails = 0
 
 
-def check(cond, what):
+def check(cond, what, got=None):
     global fails
-    print(("ok    " if cond else "FAIL  ") + what)
+    print(("ok    " if cond else "FAIL  ") + what + ("" if cond or got is None else f": {got!r}"))
     fails += not cond
 
 
@@ -931,7 +931,7 @@ proc, answers = serve({"jsonrpc": "2.0", "id": 1, "method": "initialize", "param
 check([a["id"] for a in answers] == [1, 2, 3, 4, [1], 5]
       and not any(a["result"].get("isError") for a in answers[1:4]),
       "over stdio: an answer a request, a program reading stdin notwithstanding, and "
-      "malformed cancellations and ids taken in stride")
+      "malformed cancellations and ids taken in stride", answers)
 pid = int(re.search(r"pid (\d+)", answers[3]["result"]["content"][0]["text"])[1])
 proc.stdin.close()
 proc.wait(60)

@@ -85,7 +85,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: mishan/shotbox@v0.12.0
+      - uses: mishan/shotbox@v0.13.0
         with:
           term: true
           clock: true
@@ -158,23 +158,15 @@ they do.
 What a screen reader hears, what can't be read, and where Tab goes:
 
 ```sh
-#!/bin/sh
-# audit.sh: shotbox run --a11y -- ./audit.sh
-w='Calculator'
-gnome-calculator 2> /dev/null &
-shotbox wait window "$w"
-shotbox a11y lint --window "$w"; lint=$?
-shotbox a11y contrast --window "$w"; contrast=$?
-shotbox a11y tabwalk --visible --window "$w"; tabs=$?
-[ $lint = 0 ] && [ $contrast = 0 ] && [ $tabs = 0 ]
+shotbox check --window Calculator -- gnome-calculator
 ```
 
 Each check runs whether the last failed or not, so one run says
-everything. On GNOME Calculator 51, `lint` finds a list and two text
-fields with no name, `contrast` text it measures under 4.5:1, and
-`tabwalk --visible` a field whose focus doesn't show. Where a check is
-wrong about one node, or it can't be fixed yet, `--ignore RE` leaves its
-line out. What each check measures, and what it can't tell:
+everything. On GNOME Calculator 51, that's a list and two text fields
+with no name, text it measures under 4.5:1, and a field whose focus
+doesn't show. Where a check is wrong about one node, or it can't be
+fixed yet, a line in a `--known` file leaves it out, with why. What each
+check measures, and what it can't tell:
 [accessibility.md](accessibility.md).
 
 The looks a user may pick change contrast too. From Python, each in a

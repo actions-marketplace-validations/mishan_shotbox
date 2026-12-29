@@ -1,0 +1,44 @@
+<!doctype html><title>Ask</title><h1>Asked</h1>
+<script>
+// In every way a page has, ask each address of what's after the "?" for a
+// WebDriver session: its body, and `at`, the path, or none for the way's name.
+const { ports, body, at, only } = JSON.parse(decodeURIComponent(location.search.slice(1)));
+const add = (tag, has, to = document.body) => to.append(Object.assign(document.createElement(tag), has));
+const half = body.lastIndexOf('}');
+let frames = 0;
+const ways = {
+    fetch: (u) => fetch(u, { method: 'POST', mode: 'no-cors', body }).catch(() => 0),
+    cors: (u) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body }).catch(() => 0),
+    xhr: (u) => { const x = new XMLHttpRequest(); x.open('POST', u); x.send(body); },
+    redirect: (u) => fetch(`/to?${u}`, { method: 'POST', mode: 'no-cors', body }).catch(() => 0),
+    beacon: (u) => navigator.sendBeacon(u, body),
+    form: (u) => {
+        const name = `f${frames++}`;
+        add('iframe', { name });
+        add('form', { id: name, method: 'POST', enctype: 'text/plain', action: u, target: name });
+        // Sent as NAME=VALUE.
+        add('input', { type: 'hidden', name: `${body.slice(0, half)},"x":"`, value: '"}' }, document.getElementById(name));
+        document.getElementById(name).submit();
+    },
+    socket: (u) => {
+        const s = new WebSocket(u.replace('http', 'ws'));
+        s.onopen = () => s.send(JSON.stringify({ id: 1, method: 'session.new', params: JSON.parse(body) }));
+    },
+    worker: (u) => new Worker(URL.createObjectURL(new Blob([`fetch('${u}', { method: 'POST', mode: 'no-cors', body: ${JSON.stringify(body)} }).catch(() => 0);`]))),
+    workersocket: (u) => new Worker(URL.createObjectURL(new Blob([`new WebSocket('${u.replace('http', 'ws')}');`]))),
+    events: (u) => new EventSource(u),
+    image: (u) => add('img', { alt: '', src: u }),
+    frame: (u) => add('iframe', { src: u }),
+    script: (u) => add('script', { src: u }),
+    style: (u) => add('link', { rel: 'stylesheet', href: u }),
+    preload: (u) => add('link', { rel: 'preload', as: 'fetch', href: u }),
+    media: (u) => add('video', { src: u, preload: 'auto' }),
+    object: (u) => add('object', { data: u }),
+};
+onload = () => {
+    for (const [way, ask] of Object.entries(ways))
+        for (const port of only && !only.includes(way) ? [] : ports)
+            for (const host of ['localhost', '127.0.0.1'])
+                try { ask(`http://${host}:${port}/${at ?? way}`); } catch { /* the browser's no */ }
+};
+</script>

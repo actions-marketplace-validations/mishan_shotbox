@@ -1,29 +1,157 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — 2026-12-29
+
+Web pages: what's wrong with a page's layout, what a press or a tap really
+does, what a change did to every screen, and the same steps walked in many
+browsers, a clean Android phone's among them. What testing found becomes one
+page, and `replay` says whether each finding is fixed. `check` says in one
+report what's wrong with a program's window.
 
 ### Changes to check when upgrading
 
 - A lint or contrast line on an editable field in a web page no longer
   ends with what's typed in it, only its field's name, if it has one:
   what's typed can be anything.
+- With `--usage`, the programs' slice goes under the slice of the user's
+  systemd that shotbox was started in, unless that is under its own
+  `app.slice`, `session.slice` or `background.slice`, so that whatever started
+  shotbox there caps its programs and is charged for them; and so does
+  what a session leaves finishing, a recording say. There it's named
+  for that slice, `small-shotbox-NAME-programs.slice` under
+  `small.slice`, not `shotbox-NAME-programs.slice`.
 
 ### Added
 
-- `a11y lint --from FILE` lints a tree saved with `a11y tree --json`, with
-  no session, display or PyGObject: the same lines, JSON and exit status
-  as live. `shotbox.a11y.lint(nodes)` does it in Python. For it, `a11y
-  tree --json` saves what the lint reads live, where it isn't the
-  default: `"drawn": false` for a node showing with no size, a web
-  node's `dom` and `text` where the lint could find it wrong. With
-  `--window`, `a11y tree` (and the Python and MCP tree) lists each
-  program that didn't answer that the lint counts, one that may own a
-  window it picks, as well as one that stopped as it was read.
-- `a11y lint` takes a role by libatspi's name for it, as a saved tree
-  has it, so on an older libatspi it also finds an unnamed switch.
+#### Web pages, in the Node package, with Playwright
+
+- `layout(page)` measures a page as it stands and returns what's wrong with
+  its layout: what's cut off, covered, overlapping, past the page's sides,
+  too small to touch, broken or squeezed; an icon, or a field's edge, under
+  3:1 (`faint`, WCAG 1.4.11); and, with axe-core installed, low contrast. What's
+  meant can be ignored, with a reason. [node.md](docs/node.md#layout).
+- `sweep(context, pages)` runs it on each page at each width, theme and text
+  size, and says each fault once, with a small picture. With a list saved at
+  the last release, only what's new is left to look at.
+  [node.md](docs/node.md#sweep).
+- `spots(page)` asks, pressing nothing, what a press would reach, and returns
+  what looks pressable but does nothing, is covered, or works another control;
+  `sweep` does it too with `spots: true` (#408). [node.md](docs/node.md#spots).
+- `taps(page, { target })` taps a page in Chromium as a person on a phone
+  does, and says what became of each tap: answered, late, covered, moved,
+  swallowed by a redraw, ignored, or unclear. [node.md](docs/node.md#taps).
+- `shoot(context, pages)` and `beforeAfter(browser, before, after)` picture
+  each page in two builds and make one HTML page of what changed, the most
+  changed first. It works offline, and says which pages it can't vouch for.
+  [node.md](docs/node.md#before-and-after).
+- `flows()` and `shotbox-flows FLOW.yaml --shots DIR --out DIR` draw a
+  feature's screens and the ways between them as a page; `checkFlow()` and
+  `--check` check the flow file against its pictures. The package now depends
+  on `yaml` and `@dagrejs/dagre`. [node.md](docs/node.md#flows).
+
+#### Walks, targets and findings
+
+- `shotbox walk WALK.toml --on TARGET --out DIR` takes the same steps in each
+  target's browser and makes one page of them, with a picture of each: works,
+  broken or not tried. Its `[checks]` look each page over for sideways
+  scrolling, words cut off, covered controls and console errors; `--slow` is a
+  slow phone; `--join` makes one page of walks from several machines.
+  [walk.md](docs/walk.md).
+- `shotbox target up NAME --port N` lends a test a browser that WebDriver
+  drives, by the target's kind: a clean Android phone in the emulator, which
+  reaches the host's port N and nothing else; a sealed browser of this
+  machine; a real phone or tablet plugged in by USB, which isn't sealed; one
+  that's already running; or one that a program of yours starts. `target act`
+  does what WebDriver can't, and `shotbox.lent()` lends one to a script.
+  [targets.md](docs/targets.md).
+- `shotbox findings FILE.toml --out DIR` checks what testing found and makes
+  one page of it; `--draft` starts the file from a walk's results.
+  [findings.md](docs/findings.md).
+- `shotbox replay FILE.toml` takes a finding's steps on a new version, and says
+  whether it's fixed, still there or couldn't be told, which is also its exit
+  status. `--prove` first shows, on the version it was found on, that the steps
+  bring the fault out. [replay.md](docs/replay.md).
+
+#### Programs with a window
+
+- `shotbox check --window RE -- COMMAND` says in one report what `a11y lint`,
+  `a11y contrast` and `a11y tabwalk --visible` find wrong in a program's
+  window. It exits 2, not 0, where something couldn't be checked. `--known
+  FILE` lists problems that don't fail, each with why. `Screen.check()` does it
+  in Python. [accessibility.md](docs/accessibility.md#everything-at-once).
+- `click X Y --expect-change [SECS]` fails if the click changes nothing on the
+  screen within SECS (5): `click(expect_change=SECS)` in Python, which raises
+  `Unchanged`, and in `play` scripts.
+- `a11y contrast --save DIR` keeps a run, and `--from DIR` measures it again
+  with no session, display or PyGObject: the same lines, JSON and exit status.
+  The pictures are screenshots, and can show what's typed in a field; for
+  GTK 4, `fields.json` has it too.
+  [accessibility.md](docs/accessibility.md#from-a-saved-run).
+- `a11y lint --from FILE` does the same with a tree saved by `a11y tree
+  --json`, which now has what the lint needs, and `shotbox.a11y.lint(nodes)` in
+  Python. With `--window`, `a11y tree` also lists each program that didn't
+  answer and may own the window.
+- `flicker --frames DIR` keeps the watch, and `flicker --from DIR` looks at it
+  again. `shotbox.flicker.watch(frames, size, seconds)` does it on frames in
+  memory, for a test.
+- `a11y lint` and `a11y contrast` take a role by libatspi's name for it, so on
+  an older libatspi the lint also finds an unnamed switch.
+- `key` takes X11's names for the symbols of printable ASCII, as `xdotool`
+  does: `exclam`, `at`, `question`, `underscore` and the rest (#421).
+- An unknown option's error names the likely one: `start --size 800x700` asks
+  if you meant `--screen` (#418).
 
 ### Fixed
 
+- `check` and `a11y tabwalk` stopped at the toolbar in Playwright's Firefox,
+  which marks two nodes focused as Tab goes into the page (#442).
+- `a11y contrast` said text wasn't seen if it moved just before its picture,
+  or measured what had come to be drawn in its place, a list's next row, say.
+  It looks once more at whatever moved, about 3 s more on a page where
+  something always moves, and says so if it still can't tell (#443, #453).
+- `a11y contrast --edges` could leave out an empty field in a web page in
+  Firefox, which may not say where it is the first time it's asked, and said
+  nothing of it. It asks again now, as it did for text.
+- `a11y lint` missed pictures with no `alt` in a web page: Chromium names
+  the main one itself (`To get missing image descriptions, open the context
+  menu.`). In Firefox it could miss any node with no name: Firefox says
+  the first one asked about, and a control with no size, is -1 by -1,
+  which was taken for not drawn.
+- `term` gives its program `TERM=xterm-256color`, which its terminal is,
+  not the `TERM` shotbox was started with: from GNU screen, say, programs
+  drew with 8 colors. `--shoot` with `--env TERM=NAME` or `--pass TERM`
+  still sets another.
+- A plain click held its button for no time at all, and a touch
+  interface's press recognizer ignored it: it's held 50 ms now, as a
+  hand's is (#417). `--hold 0` is still instant.
+- The same key typed or pressed twice in a row reached SDL programs on
+  X11 as the key repeating, and one that skips repeats lost a press:
+  `type aa` gave it one `a`. A key is pressed again 20 ms after it was
+  let go now, however it's pressed, `a` then `A` too (#420).
+- On X11, a tooltip or menu named as its program's window, as GTK 4
+  names them where a program sets its name, is passed over by
+  `--window` where that window matches too, so `check` no longer counts
+  two windows.
+- `a11y contrast` leaves out a read-only text view with nothing in it,
+  which draws nothing to measure: GTK 4's failed as `text not found,
+  but nothing where it can be has the contrast it needs`.
+- `a11y tabwalk --window RE` fails, naming the modal window, where RE's
+  window is behind one of its program's, rather than walk the keys the
+  modal one has. A walk cut short by `--max` says to raise it.
+- `drag` does a drag and drop in GTK 4, and in GTK 3 on Wayland, where
+  nothing was dropped: it takes a third of a second now, not a few
+  milliseconds, which the program saw as one move.
+- Under WSL, a session failed with a traceback, as WSL mounts
+  `/tmp/.X11-unix` read-only, and ran programs without a sandbox, as
+  there's no `/dev/input`. Both now work, but for `--xwayland`, and
+  `--net` on X11, which say before they start what to do. `shotbox
+  doctor` says so too, and tries the sandbox a session would make.
+- What's typed in an entry is read in GTK 4 before 4.20 (Debian 13's and
+  Ubuntu 24.04's), a password as its dots. It was taken for empty, so
+  `wait node --value` never matched one, and `a11y contrast` didn't look
+  for its text.
+- `flicker` failed with a traceback when it took no picture, or when the
+  window it watched changed size; it now says so, exit 2.
 - `wait idle` passed after a single look that listed no window, so a busy
   program whose window one listing missed (sway's, for an Xwayland window)
   wasn't waited for. It now looks three rounds in a row, as for a program.
@@ -35,6 +163,12 @@
   fonts it knows by name (a bare Ubuntu, say). Their labels, and the
   numbers on the MCP server's labeled screenshots, are now written in
   fontconfig's sans font.
+- `a11y contrast --strict` failed a GTK 4 control (from 4.14.6) scrolled
+  all out of view, `graphics not measured: GTK 4 reports its position
+  wrong (partly out of view)`, where its label is `not shown (scrolled
+  out of view, or hidden)` and doesn't fail. The control is now noted not
+  shown too, and its edge, which `--strict` leaves out; one partly out of
+  view still fails.
 
 ## 0.12.0 — 2026-11-12
 

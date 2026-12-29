@@ -39,13 +39,18 @@ line says how many stale scratch dirs there are, and their size (see
 ## shoot
 
 **`shotbox shoot OUT.png [options] -- COMMAND...`** starts the command in a
-sealed session, waits, takes the picture and stops everything.
+sealed session, waits, takes the picture and stops everything. For more
+than one picture, or clicks and waits between them, write the steps as a
+[`play`](#play) script and play it in one session: `shotbox run -- sh -c
+'PROGRAM & shotbox play SCRIPT'`.
 
 - `--window RE` takes that window (its title, as it is or as a regex
   matched in full)
   rather than the whole display, and waits for it to appear. `app=RE`
   matches its app id instead: a Wayland window's `app_id`, or an X
-  window's `WM_CLASS`, instance or class. Every `--window` and every
+  window's `WM_CLASS`, instance or class. On X11, a tooltip or menu
+  named as its program's window is passed over where that window is
+  found too. Every `--window` and every
   `window` wait takes either; a title that really does start with `app=`
   can be written `[a]pp=...`. A window wait that gives up says the
   windows there are, the nearest first, with their app ids on Wayland (or
@@ -239,13 +244,17 @@ says (`--env SHOTBOX_FAILED=...`).
 ## key, type, click, move, scroll, drag, park and focus
 
 Inside, `shotbox key CHORD...` presses keys (`ctrl+comma`, `Return`,
-`alt+shift+Tab`, a modifier alone: `shift`), `shotbox type TEXT` types
+`alt+shift+Tab`, a modifier alone: `shift`; a symbol as itself, `'!'`,
+or by its X11 name, `exclam`, which needs no quoting), `shotbox type TEXT` types
 ASCII text, and `shotbox click X Y`, `shotbox move X Y`, `shotbox scroll
 X Y DY [DX]` and `shotbox drag X1 Y1 X2 Y2` work the pointer, at a point on the screen or, with `--window
 RE`, inside a window (`click --button 3`, `--double`). `scroll` turns the
 mouse wheel there, DY clicks down and DX right, negative for up and left;
 `shotbox a11y scroll NAME DY [DX]` does it over a node found by its name.
-`shotbox park` moves the pointer to the screen's
+`drag` takes a third of a second, enough for a drag and drop in GTK 3 and
+4; for a program slower to draw, or to look at it mid-drag, on X11 make it of
+`click X1 Y1 --down`, four `move`s or more (with fewer, GTK 4 drops
+nothing) and `click X2 Y2 --up`, with `wait stable` after each. `shotbox park` moves the pointer to the screen's
 bottom-right corner, off whatever it was hovering, and waits (up to
 `--settle`, 2s) for the repaint; a screen that keeps changing is taken as it
 is. `shotbox focus RE` gives a window the keyboard and raises it: on X11
@@ -270,11 +279,28 @@ saying `the session's keyboard and pointer have gone`. One that gives up
 on a server too busy to answer in 30 seconds may still have its key
 pressed or its pointer moved, late, once the server gets to it.
 
+`shotbox click X Y --expect-change [SECS]` fails if the click changes
+nothing on the screen: one made before a page is ready for it, say, which
+a script would otherwise wait on forever. It hovers there until the
+screen has held still for 1.2 s, then clicks, and passes once the screen
+has looked, for 0.3 s on end, as it never did while hovering. If no such
+change begins within SECS (5), it exits 1. It exits 2, with nothing
+clicked, if the screen doesn't hold still within 5 s (a clock, a video),
+and for any other error. All of the screen counts, with `--window` too,
+as a menu can be a window of its own. It says that something changed, not
+that the right thing did: a click that does nothing but take the focus
+from a field, or a tooltip away that was up before the command began,
+passes. `wait node` and `wait window` say what came of it.
+
 ## Holding keys and buttons
 
 Keys and buttons can be held, for games and for anything that reacts to
-how long they're down. `shotbox key --hold SECS CHORD...` presses the
-chords together, keeps them down that long, and lets go, last first;
+how long they're down. A plain click holds its button 50 ms, as a hand
+does, since a touch interface's press recognizer ignores a shorter one;
+`--hold 0` is an instant click. A key let go is pressed again, however
+it's pressed, `a` then `A` too, 20 ms later at the soonest, since SDL on
+X11 takes the two for the key repeating. `shotbox key --hold SECS
+CHORD...` presses the chords together, keeps them down that long, and lets go, last first;
 `shotbox click X Y --hold SECS` does that with a button. To hold one while
 doing something else, run it in the background: `shotbox key --hold 2 w &
 shotbox click 300 200 --hold 1`. `--down` presses and leaves it down,
@@ -357,7 +383,7 @@ or a pointer of its own, as an emulator draws.
 
 ## flicker
 
-`shotbox flicker [--window RE] [--crop G] [--seconds 2]` watches for a
+`shotbox flicker [--window RE] [--crop G] [--seconds 2] [--frames DIR | --from DIR]` watches for a
 part of the screen that keeps switching between two looks, or flashes
 another once and comes back, and fails (1) if one does: a strip of the
 buffer a game isn't showing, say, or a frame drawn black. Not being able
@@ -444,6 +470,27 @@ The last line, how many pictures were taken, is printed whatever's found.
 Pictures that came fewer than two to a `--brief` are said: a look that
 brief may be missed, and something moving through taken for a flash.
 
+`--frames DIR` keeps the watch in DIR, made if it isn't there and
+refused if it isn't empty, or is or holds `--save`'s: each picture that changed
+as a PNG of what was watched, and `frames.json`, which says when each
+was taken (`at`, in seconds from the start, the middle of taking it,
+so the last can be a little past the watch's end), how long the watch
+was (`seconds`), how many pictures were taken (`taken`, changed or not)
+and their `size`. They're written once the watch is over, before it's
+looked at, `frames.json` last: a watch kept only in part has none. On
+disk that's one picture a change, little compressed, so a crop is
+smaller and quicker than the whole screen.
+
+`--from DIR` looks at a kept watch again, with no session or display
+(ImageMagick reads the PNGs): the same lines, warnings and exit status
+as the live watch, given the same options. It takes
+`--tile`, `--brief`, `--times`, `--fuzz`, `--ignore` and `--save`, to
+look at it another way, but not `--window`, `--crop`, `--seconds` or
+`--frames`, which decide what's watched. A test can write a watch by
+hand, with exact times, or call `shotbox.flicker.watch()` on frames in
+memory ([Python](python.md)). A `frames.json` or PNG that isn't one is
+said, exit 2.
+
 ## exec
 
 **`shotbox exec [options] -- COMMAND...`** runs a command sealed the same
@@ -515,6 +562,8 @@ named `shotbox-term`.
 - `--log FILE` keeps every byte the program wrote, escape codes and all
   (via `script`, whose first line is its own header). Colors are hard to
   judge in a picture and easy to grep in the log.
+- `TERM` is `xterm-256color`, what VTE is, whatever terminal you start it
+  from; `--shoot` takes `--env TERM=NAME` or `--pass TERM` for another.
 
 ```
 shotbox term --shoot irssi.png --scheme dark.json --size 88x24 \
@@ -620,6 +669,11 @@ In a session with `--a11y`: [Accessibility](accessibility.md#commands),
 and for `a11y speak`, what Orca says as the focus moves, [What a screen
 reader says](accessibility.md#what-a-screen-reader-says).
 
+## check
+
+`shotbox check --window RE [-- COMMAND...]`: names, contrast and the Tab
+order, in one report: [accessibility](accessibility.md#everything-at-once).
+
 ## pad
 
 In a session with `--gamepads N`: [Gamepads](gamepads.md).
@@ -632,6 +686,26 @@ Sessions for an agent, over MCP: [mcp.md](mcp.md).
 
 A browser test run against small changes to its page, to find one that
 is brittle or blind: [mutate.md](mutate.md).
+
+## target
+
+A clean phone's browser, on a lease, for a WebDriver test:
+[targets.md](targets.md).
+
+## walk
+
+The same steps in each target's browser, and one page of how they went:
+[walk.md](walk.md).
+
+## findings
+
+What testing found, checked for completeness and made one page:
+[findings.md](findings.md).
+
+## replay
+
+Each finding's steps taken again on a new version, to say whether it's fixed:
+[replay.md](replay.md).
 
 ## Session options
 
@@ -692,6 +766,15 @@ hold in memory, theirs and their children's: a peak between reads is
 missed, and so is the CPU time of a process that comes and goes between
 them, or one left behind by a parent that's gone, which the user's
 systemd takes in. That's `sampled, resident`. Compare runs measured the same way.
+The programs' slice goes under the slice shotbox was started in, so that
+whatever started it caps them and is charged for them: a build job
+started with `systemd-run --user --slice=small.slice` say. Started
+anywhere under one of the user's systemd's own slices (`app.slice`,
+`session.slice`, `background.slice`, where a terminal, an app's own
+slice or the MCP server usually runs), or outside it (an ssh login),
+it's a slice of shotbox's own. Started in a
+capped user service, the service's caps aren't its programs': a slice
+can't go under a service.
 From Python, `Session(usage=True)` and its `usage()`; over MCP,
 `start_session`'s `usage`, said when it's stopped.
 

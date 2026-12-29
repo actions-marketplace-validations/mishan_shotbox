@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta name="viewport" content="width=device-width">
+<title>slide</title>
+<style>
+body { margin: 0; font: 20px sans-serif }
+button { display: block; box-sizing: border-box; width: 100%; height: 100px; margin: 0; touch-action: manipulation }
+</style>
+<button id="box">Close</button>
+<button>Row one</button>
+<button>Row two</button>
+<p id="out">Nothing taken</p>
+<p id="stamps"></p>
+<script>
+/* A press that begins just after the rows move is refused, by when that is
+   handled: enough where nothing is late. #stamped goes by the finger's time. */
+if (location.hash === '#moves')
+    setTimeout(() => box.remove(), 1500);
+let moved = -Infinity, refused = false;
+const began = [];
+addEventListener('pointerdown', (e) => {
+    began.push(e.timeStamp);
+    refused = performance.now() - moved < 800;
+    const gap = began.length === 2 ? `, ${Math.round((began[1] - began[0]) / 100) * 100} ms apart` : '';
+    document.getElementById('stamps').textContent = `Press ${began.length}${gap}`
+        + `, ${performance.now() - e.timeStamp > 400 ? 'late' : 'at once'}`;
+});
+for (const button of document.querySelectorAll('button'))
+    button.onclick = (e) => {
+        if (button.id === 'box') {
+            button.remove();
+            moved = performance.now();
+        } else if (refused || location.hash === '#stamped' && began.at(-1) - moved < 1500)
+            document.getElementById('out').textContent = 'Refused a press';
+        else
+            document.getElementById('out').textContent = `Took ${button.textContent}`;
+    };
+</script>
+</html>

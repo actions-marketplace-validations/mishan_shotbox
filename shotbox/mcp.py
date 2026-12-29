@@ -49,6 +49,7 @@ from pathlib import Path
 from . import __version__, kept, sound, usage
 from .a11y import Node, placed, walk_lines
 from .a11y import changes as tree_changes
+from .options import Parser
 from .screen import _CANCEL, SessionError, mark_redacted, wheel
 from .session import Session, a11y_needs
 from .sound import describe
@@ -986,7 +987,7 @@ class Server:
         return "\n".join(walk_lines(key or "Tab", most, [Node(n) for n in got["focus"]],
                                     got["end"], [Node(n) for n in got["unreached"]],
                                     got["began"] and Node(got["began"]),
-                                    focus="click it with click_element"))
+                                    focus="click it with click_element", more="a bigger most"))
 
     def get_speech(self, session, keys=None, window=None, most=50):
         s = self.a11y_session(session)
@@ -1660,10 +1661,10 @@ def watch(root, keep=False):
 
 
 def main(argv):
-    p = argparse.ArgumentParser(prog="shotbox mcp",
-                                description="Sealed sessions for an agent, over the Model "
-                                            "Context Protocol on stdin and stdout. Its "
-                                            "sessions stop when it does.")
+    p = Parser(prog="shotbox mcp",
+               description="Sealed sessions for an agent, over the Model "
+                           "Context Protocol on stdin and stdout. Its "
+                           "sessions stop when it does.")
     p.add_argument("--allow", metavar="FILE",
                    help="the programs it may spawn: NAME = COMMAND a line (none without it)")
     p.add_argument("--watch", metavar="DIR", help=argparse.SUPPRESS)
