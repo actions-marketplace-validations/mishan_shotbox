@@ -236,7 +236,7 @@ class Bench:
     def command(self, steps, *on, site=None, checks=None, short=(), note=None, ready=None):
         self.count += 1
         self.out = self.tmp / f"out{self.count}"
-        path = self.tmp / f"walk{self.count}.toml"
+        path = self.tmp / "walk.toml"
         path.write_text(f"site = {json.dumps(site or f'http://localhost:{self.site}')}\n" + (f"ready = {json.dumps(ready)}\n" if ready else "") + ("".join(
             "[[step]]\n" + "".join(f"{k} = {toml(v)}\n" for k, v in s.items()) for s in steps) or "step = []\n")
                         + ("[checks]\n" + "".join(f"{k} = {toml(v)}\n" for k, v in checks.items()) if checks is not None else ""))
@@ -899,6 +899,12 @@ def commands(b, driver):
         both = b.tmp / f"other{b.count}"
         r = join(outs[0], b.out)
         check(r.returncode == 2 and f"aren't of the same {what}" in r.stderr and not both.exists(), f"walks that differ in {what} aren't joined {r.stdout}{r.stderr}")
+    old = json.loads((outs[1] / "results.json").read_text())
+    shutil.copytree(outs[1], b.tmp / "named")
+    (b.tmp / "named/results.json").write_text(json.dumps(old | {"walk": "another"}))
+    both = b.tmp / "othername"
+    r = join(outs[0], b.tmp / "named")
+    check(r.returncode == 2 and "aren't of the same steps file" in r.stderr and not both.exists(), f"nor walks of two steps files, though they do the same {r.stdout}{r.stderr}")
     old = json.loads((outs[0] / "results.json").read_text())
     old["targets"][0] |= {"date": "2001-02-03 04:05 PST", "slow_ms": 500}
     (outs[0] / "results.json").write_text(json.dumps(old))

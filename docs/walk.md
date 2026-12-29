@@ -205,8 +205,9 @@ once, take a walk of each and join them:
 shotbox walk --join linux --join windows --out report
 ```
 
-They must be walks of the same steps, checks and site, and of the same `--build
-TEXT`, what the site was built from, if they were given one. The page has each
+They must be walks of the same steps, checks and site, from a steps file of the
+same name, and of the same `--build TEXT`, what the site was built from, if they
+were given one. The page has each
 target's own date and pace. `--lost phone` is for a walk of `phone` that left no
 results: the page has all its steps as not tried. `--note TEXT` puts words at the
 top of the page, such as how the site was set up.

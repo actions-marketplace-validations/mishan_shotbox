@@ -1084,9 +1084,9 @@ def joined(a):
         except (OSError, ValueError) as e:
             raise SessionError(f"{one}: no walk's results: {e}") from None
     first = reports[0]
-    for what in ("steps", "site", "build", "does"):
+    for what, told in (("steps", "steps and checks"), ("site", "site"), ("build", "build"), ("does", "steps and checks"), ("walk", "steps file")):
         if any(what not in r or r[what] != first[what] for r in reports):
-            raise SessionError(f"these walks aren't of the same {what if what in ('site', 'build') else 'steps and checks'}")
+            raise SessionError(f"these walks aren't of the same {told}")
     ours = noted(a.findings)
     names = [c["target"] for r in reports for c in r["targets"]] + [*map(proper, a.lost)]
     if len({*names}) < len(names):
