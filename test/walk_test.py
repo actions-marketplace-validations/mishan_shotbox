@@ -1163,7 +1163,11 @@ def refused(b, driver):
           "a folder with something in it is left as it is")
 
 
-def main():
+# Each group is a run of its own, so that they can go at once.
+GROUPS = "quick", "chrome", "fails", "pages"
+
+
+def main(on):
     if subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True).returncode:
         return "all of it: no systemd of the user's"
     if sys.version_info < (3, 11):
@@ -1171,31 +1175,37 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         b = Bench(Path(tmp))
         fake = {"url": f"http://127.0.0.1:{serve(StandIn)}"}
-        secrets()
-        typed_into()
-        refused(b, fake)
-        stand_in(b, fake)
-        lacking(b, fake)
-        first_lines()
-        commands(b, fake)
-        console(b)
-        groups(b, fake)
+        if "quick" in on:
+            secrets()
+            typed_into()
+            refused(b, fake)
+            stand_in(b, fake)
+            lacking(b, fake)
+            first_lines()
+            commands(b, fake)
+            console(b)
+            groups(b, fake)
         program = os.environ.get("SHOTBOX_CHROMEDRIVER") or shutil.which("chromedriver")
         chrome = os.environ.get("SHOTBOX_CHROME") or shutil.which("google-chrome")
-        if not (program and chrome):
+        if on != {"quick"} and not (program and chrome):
             return "in a real browser: no chromedriver and Chrome"
-        with started(program, Path(tmp) / "b", "--disable-build-check", unasked=True) as (_, url):
-            driver = {"url": url, "capabilities": {"goog:chromeOptions": {
-                "binary": chrome, "args": ["--headless=new", "--window-size=900,700"]}}}
-            real(b, driver)
-            slow(b, driver)
-            by_hand(b, driver)
-            honest(b, driver)
-            left_over(b, program, ["--disable-build-check"], driver["capabilities"])
+        capabilities = {"goog:chromeOptions": {
+            "binary": chrome, "args": ["--headless=new", "--window-size=900,700"]}}
+        if on & {"chrome", "fails"}:
+            with started(program, Path(tmp) / "b", "--disable-build-check", unasked=True) as (_, url):
+                driver = {"url": url, "capabilities": capabilities}
+                if "chrome" in on:
+                    real(b, driver)
+                    slow(b, driver)
+                    by_hand(b, driver)
+                    left_over(b, program, ["--disable-build-check"], capabilities)
+                if "fails" in on:
+                    honest(b, driver)
         gecko, firefox = os.environ.get("SHOTBOX_GECKODRIVER") or shutil.which("geckodriver"), os.environ.get("SHOTBOX_FIREFOX") or shutil.which("firefox")
-        with started(program, Path(tmp) / "c") as (_, url):
-            by_a_page(b, program, "chrome", url, {"browserName": "chrome", **driver["capabilities"]})
-        if gecko and firefox:
+        if "pages" in on:
+            with started(program, Path(tmp) / "c") as (_, url):
+                by_a_page(b, program, "chrome", url, {"browserName": "chrome", **capabilities})
+        if "pages" in on and gecko and firefox:
             options = {"browserName": "firefox", "moz:firefoxOptions": {"binary": firefox, "args": ["-headless"]}}
             with started(gecko, Path(tmp) / "g", "--websocket-port", "0") as (_, url):
                 by_a_page(b, program, "firefox", url, options)
@@ -1205,7 +1215,7 @@ def main():
                 break
             time.sleep(0.1)
         check(not of(tmp), f"nothing that these tests started is left {[*of(tmp).values()] or ''}")
-        if not (gecko and firefox):
+        if "pages" in on and not (gecko and firefox):
             return "that no Firefox is left: no geckodriver and Firefox"
 
 
@@ -1213,6 +1223,8 @@ hung, asked, closed = threading.Event(), [], []
 if __name__ == "__main__":
     if sys.argv[1:2] == ["hand"]:
         sys.exit(hand(*sys.argv[2:]))
-    not_run = main()
+    if unknown := {*sys.argv[1:]} - {*GROUPS}:
+        sys.exit(f"no group {', '.join(sorted(unknown))}: {', '.join(GROUPS)}")
+    not_run = main({*(sys.argv[1:] or GROUPS)})
     print(f"{'skip' if not_run else '    '}  walk: {checks} checks, {fails} failed" + (f"; NOT RUN: {not_run}" if not_run else ""))
     sys.exit(bool(fails))

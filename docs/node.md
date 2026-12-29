@@ -376,7 +376,10 @@ a scroll to end. What never stops moving is held at its start, at half its way
 and at each of its keyframes, a picture for each. Where only the window's
 pictures differ, the report shows the pair that differs most and says how far
 down it is. Where the whole page's do, the window's aren't compared, so more
-may have changed than is outlined.
+may have changed than is outlined; but in the pair shown a bar at the window's
+foot is put at the page's, and what it covered is there from the window's. (On
+a page only a little taller than the window nothing shows that part clear: it
+stays covered, with a doubt.)
 
 **What can't be vouched for.** No difference is said to be found only if both
 sides are known to be of the page asked for, whole and finished. Otherwise each

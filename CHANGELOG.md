@@ -162,6 +162,10 @@
 
 ### Fixed
 
+- `sweep` and `shoot` called a page a fault in Firefox when the server
+  answered 304, not modified, for one it had already (#441).
+- `check` and `a11y tabwalk` stopped at the toolbar in Playwright's Firefox,
+  which marks two nodes focused as Tab goes into the page (#442).
 - `a11y lint` missed pictures with no `alt` in a web page: Chromium names
   the main one itself (`To get missing image descriptions, open the context
   menu.`). In Firefox it could miss any node with no name: Firefox says
