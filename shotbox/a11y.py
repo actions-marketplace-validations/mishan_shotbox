@@ -2535,9 +2535,13 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
                 return True
         return False
 
+    def has_edge(n):
+        return n._showing and (n.role in edged or (
+            n.role == "text" and "editable" in n.states)) and not n.get("_switch")
+
     # Firefox says where a page's node is a moment after it's in the tree.
-    unplaced = [] if kept else [n for n in nodes if "/document web[" in n.path and kind(n)
-                                and not n.bounds]
+    unplaced = [] if kept else [n for n in nodes if "/document web[" in n.path
+                                and (kind(n) or edges and has_edge(n)) and not n.bounds]
     deadline = time.monotonic() + 1
     if unplaced:
         s, origins = Screen(), {}
@@ -2563,10 +2567,6 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
     # drawn to measure.
     for n in [*nodes, *measured]:
         n["_drew"] = {}
-
-    def has_edge(n):
-        return n._showing and (n.role in edged or (
-            n.role == "text" and "editable" in n.states)) and not n.get("_switch")
 
     trusted = g4["trusted"] if g4 else os.environ.get("SHOTBOX_TRUST_GTK4_BOUNDS") == "1"
     def relative(n):
