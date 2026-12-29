@@ -122,10 +122,10 @@ one good way to put a thing right.
 
 Words and what a selector finds are there if a person could see them, though
 they may have to scroll: not if they're hidden, wholly transparent, off the
-page, or cut off by a box they're in. Words of the color behind them, under
-something else, or cut off by `clip-path`, an ellipsis or a line clamp, do
-count. Those in a frame or a closed shadow root don't, nor do what's typed in a
-field, an `<input>`'s own label, or what CSS adds as `content`.
+page, or cut off by a box they're in. A word that's cut off in part counts, as
+do words of the color behind them, under something else, or cut off by
+`clip-path`. Those in a frame or a closed shadow root don't, nor do what's typed
+in a field, an `<input>`'s own label, or what CSS adds as `content`.
 
 Words are looked for in each block of the page by itself, whatever their case
 and spacing. What's side by side in a flex box or a grid is one line if it's
@@ -139,7 +139,8 @@ others too. Only you can know what words mean: "Not paid" has the whole word
 "paid", so give enough of them, or a selector.
 
 What `has` found is printed with the proof. Read it: a missing icon's 404 is a
-fault in the console too, and what's gone from the page has `moved`.
+fault in the console too, and one of several things held `still` that's gone at
+the end has `moved`.
 
 ## When it looks
 
@@ -152,8 +153,8 @@ after it, is wrong. But the fault, once it came after the last step, is never
 forgotten: with what was expected after it, that's neither. In a step that taps
 and then types, what comes after the tap is after the step. What was to be
 `still` has moved if it rests somewhere else at any time while the page is
-looked at, or isn't there at the end; one that never comes to rest breaks the
-try.
+looked at, or if some of it isn't there at the end. If none of it is, or it
+never comes to rest, the try breaks.
 
 The fault may be that nothing happens: Add is pressed, and it still says "0
 items". So a `wrong` that was there right before the last step is the old page,

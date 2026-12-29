@@ -689,12 +689,16 @@ def plain(text):
     return re.sub(r"[\x00\x03-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]", "", text)
 
 
+def safe(text, secrets):
+    """Plain, and without secrets: one can have in it what isn't plain, and what isn't can hide one."""
+    return plain(secrets.clean(plain(secrets.clean(text))))
+
+
 def brief(text, secrets):
     """Shortened only once secrets are out of it: part of one is still telling."""
-    text = plain(text)      # nor can what hides in one keep it from being found
     def short(s, most):
         return s if len(s) <= most else s[:most - 3] + "..."
-    said, *more = secrets.clean(text).split("\n")     # a driver's stack follows
+    said, *more = safe(text, secrets).split("\n")     # a driver's stack follows
     if more and more[0].startswith("from "):    # but first what it was
         said += f" {more[0]}"
     return short(re.sub("\x01(.*?)\x02", lambda m: short(m[1], LONG[0]), said), LONG[1])

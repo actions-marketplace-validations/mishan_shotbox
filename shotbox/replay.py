@@ -24,7 +24,7 @@ from .findings import each
 from .options import Parser
 from .session import SessionError
 from .walk import (LOOKS, NOT_YET, PLACES, SCRIPT, WITHIN, Broken, Leased, Secrets, Touched, because, brief, do, guarded,
-                   heard, leased, look, named, picture, plain)
+                   heard, leased, look, named, picture, plain, safe)
 from .walk import moved as strayed
 from .webdriver import LOOPBACK, Refused, Silent
 
@@ -300,8 +300,15 @@ const read = (n) => {
         const e = n.parentElement || n.getRootNode().host, pre = /^(pre|break)/.test(style(e).whiteSpace);
         if (!n.data.trim()) return pre ? n.data : ' ';
         range.selectNodeContents(n);
-        if (!shown(e) || ![...range.getClientRects()].some((r) => reached(port(e), r))) return '';
-        return pre ? n.data : n.data.replace(/\s+/g, ' ');
+        const at = port(e), all_ = [...range.getClientRects()];
+        if (!shown(e) || !all_.some((r) => reached(at, r))) return '';
+        const cut = !arguments[0] && all_.some((r) => both(at, box(r)).some((edge, i) => Math.abs(edge - box(r)[i]) > 1));
+        const data = !cut ? n.data : n.data.replace(/\S+/g, (word, from) => {
+            range.setStart(n, from);
+            range.setEnd(n, from + word.length);
+            return [...range.getClientRects()].some((r) => reached(at, r)) ? word : '';
+        });
+        return pre ? data : data.replace(/\s+/g, ' ');
     }
     if (n.nodeType !== 1) return '';
     if (n.localName === 'br') return '\n';
@@ -538,6 +545,7 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
             rest(glance)
         if "console" in asked:      # what it said before isn't of this step
             heard(browser, case.checks)
+        was["shape"] = browser.run(SHAPE)
         taken(part, glance)
         where, within = "after the last step", part.get("within", WITHIN)
         was["taken"] = True
@@ -854,7 +862,7 @@ def run(a, secrets):
         go(a, kept, found, secrets, left, sat)
     except (SessionError, KeyboardInterrupt, SystemExit) as e:
         wrong = str(e) if isinstance(e, SessionError) else "stopped"
-    notes = [plain(secrets.clean(plain(said))) for said in [wrong, *(line for one in left.values() for line in one.get("left", []))] if said]
+    notes = [safe(said, secrets) for said in [wrong, *(line for one in left.values() for line in one.get("left", []))] if said]
     status = (proven if a.prove else answers)(a, kept, found, without, sat)
     for note in notes:
         sys.stderr.write(f"shotbox: {note}\n")
@@ -879,5 +887,5 @@ def main(argv):
         return run(p.parse_args(argv), secrets)
     except Exception as e:      # whatever it is: 1 would say something of the findings
         said = str(e) if isinstance(e, SessionError) else repr(e)
-        sys.stderr.write("".join(f"shotbox: {line}\n" for line in plain(secrets.clean(plain(said))).split("\n")))
+        sys.stderr.write("".join(f"shotbox: {line}\n" for line in safe(said, secrets).split("\n")))
         return 2
