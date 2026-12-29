@@ -275,8 +275,9 @@ def looks_and_proof(b):
     for look, fault, right, there in (
             ({"see": "a"}, None, True, True), ({"see": ["a", "c"]}, None, True, False), ({"see": "a", "gone": "c"}, None, True, True), ({"see": "a", "gone": "a"}, None, True, False),
             ({"see": "part"}, None, True, False), ({"see": "part"}, None, False, True), ({"see": "a", "gone": "part"}, None, True, False), ({"see": "a", "gone": "part"}, None, False, True),
+            ({"see": "drawn"}, None, False, False), ({"see": "a", "gone": "drawn"}, None, True, False), ({"see": "a", "gone": "drawn"}, None, False, True),
             *(({"see": "a", key: "cut"}, fault, True, fault is want) for key, want in (("has", True), ("no", False)) for fault in (True, False, None))):
-        got = replay.shows(lambda at, whole: at == "a" or at == "part" and not whole, look, lambda _, fault=fault: fault, right)
+        got = replay.shows(lambda at, whole, drawn=False: at == "a" or at == "part" and not whole or at == "drawn" and drawn, look, lambda _, fault=fault: fault, right)
         check(got == there, f"{'right' if right else 'wrong'} is {look} on a page with a, and with part inside a word, its fault {fault}: {there}")
     for found, why, is_ in ((["x"], "", True), (["x"], "y", True), ([], "", False), ([], "y", None)):
         with mock.patch.dict(replay.LOOKS, {"words cut off": lambda *_, found=found, why=why: (found, why)}):
@@ -412,6 +413,7 @@ def refused(b):
     wrong("step 1: no such thing as 'tpa'", step=[{**step, "tpa": "x"}])
     wrong("step 1: only is for walks", step=[{**step, "only": ["one"]}])
     wrong("go leaves the site", step=[{**step, "go": "//example.com/"}])
+    wrong("go leaves the site", step=[{**step, "go": "//localhost/"}])
     wrong("isn't set", step=[{**step, "type": {"secret": "UNSET_ONE"}, "into": "y"}])
     wrong("no finding has the id nope", args=("--only", "nope"))
     wrong("none of these findings is on one", on=["two"])
@@ -499,30 +501,44 @@ def glances(b):
     """What the page shows while a step still waits is seen too."""
     after = "<h1>Shop</h1><p id=out>Wait</p><script>const say = (words, ms) => setTimeout(() => { out.textContent = words; }, ms); %s</script>"
     button, tap = "<button onclick=\"%s\">Buy</button>", {"name": "Buy", "tap": "Buy", **OPEN}
-    for what, page, steps, comes in (
+    open_, press = {"name": "Shop", "go": "/rows", **OPEN}, {"name": "Buy", "tap": "Buy", "within": 2}
+    noise, list_, order = "<script>console.error('at load')</script>", "<ul id=u><li>Pear</li></ul>", "<h1>Order</h1><p id=ok></p>" + button % "ok.textContent = 'Sent'; out.textContent = 'Declined'"
+    declined = {"right": {"see": ["Order", "Sent"], "gone": "Declined"}, "wrong": {"see": "Declined"}}
+    for what, page, steps, comes, *looks in (
+            ("a button that does nothing, on a page with an error of its own", noise + button % "", [open_, press], (RIGHT, True), {"right": {"see": "Buy", "no": "console"}, "wrong": {"see": "Buy", "has": "console"}}),
+            ("what moves a second after the step", list_ + button % "out.textContent = 'Bought'; setTimeout(() => u.style.marginTop = '60px', 1200)" + "<p id=out></p>",
+             [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (WRONG, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}),
+            ("what should be still and goes later", list_ + button % "out.textContent = 'Bought'; setTimeout(() => u.remove(), 1200)" + "<p id=out></p>",
+             [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (BROKE, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}),
+            ("an error below the fold of a body that scrolls", "<style>html { height: 100%; overflow: hidden } body { height: 100%; overflow: auto }</style>" + order + "<div style='height:2000px'></div><p id=out></p>",
+             [open_, press], (WRONG, False), declined),
+            ("an error that is drawn where nobody gets to", order + "<div style='height:0;overflow:hidden'><p id=out></p></div>", [open_, press], (NEITHER, False), declined),
+            ("the fault that the tap brings, before what's typed", button % "say('Failed', 0); setTimeout(() => { f.innerHTML = '<input aria-label=Name oninput=say(`Saved`,0)>'; }, 1200)" + "<p id=f></p>" + after % "",
+             [open_, {**press, "type": "Ada", "into": "Name", **OPEN}], (WAVERED, False)),
             ("the fault, till what the step waits for", button % "say('Failed', 0); say('Saved', 900)" + after % "", [{"name": "Shop", "go": "/rows"}, {**tap, "see": "Saved"}], (WAVERED, False)),
             ("what's expected, before a step's own page is pressed", button % "" + after % "say('Saved', 400)", [{"name": "Shop", "go": "/rows", **tap}], (RIGHT, True)),
             ("and while the button isn't there yet", after % "say('Saved', 2200); setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<button>Buy</button>'), 3200)",
              [{"name": "Shop", "go": "/rows"}, tap], (RIGHT, True))):
-        file = b.write("moved", name="glances", moved={"right": {"see": "Saved"}, "wrong": {"see": "Failed"}, "step": steps})
+        file = b.write("moved", name="glances", moved={"right": {"see": "Saved"}, "wrong": {"see": "Failed"}, **dict(*looks), "step": steps})
         with mock.patch.object(Shop, "spoil", staticmethod(lambda path, _, page=page: (200, page))), mock.patch.object(replay, "MOST", replay.SHOWN):
             b.replay(file, b.new, "--prove")
-        check([t[1:3] for t in b.tries(file)] == [comes], f"{what}: {b.tries(file)} {b.said}{b.err}")
+        check({t[1:3] for t in b.tries(file)} == {comes}, f"{what}: {b.tries(file)} {b.said}{b.err}")
 
 
 def words(b):
     """What of a page counts as on it, in lines as it's drawn."""
     page = """<title>x</title><style>body.away { display: none }</style><body%s><h2>Step 1</h2><p>Charge <b>your</b> card</p><table><tr><td>2<td>items</table>
+        <p style='display:flex;gap:4px'><span>7</span> <span>pears</span></p><p style='display:flex;gap:90px'><b>8</b><b>plums</b></p><p style='display:flex'><b>9</b><b>5 figs</b></p>
         <p style='display:none'>Hidden</p><script>const x = 'In a script'</script>"""
     for body, there in (("", True), (" class=away", False), (" style='display:contents'", True)):
         with lent(b) as got, walk.guarded({}) as guard:
             browser = walk.Leased(got, guard)
             try:
                 browser.go("data:text/html," + urllib.parse.quote(page % body), 5)
-                found = [w for w in ("step 1", "charge your card", "1 charge", "2 items", "Hidden", "In a script") if replay.saw(browser, [{"see": w}], [], None)[1]]
+                found = [w for w in ("step 1", "charge your card", "1 charge", "2 items", "7 pears", "8 plums", "5 figs", "Hidden", "In a script") if replay.saw(browser, [{"see": w}], [], None)[1]]
             finally:
                 browser.quit()
-        check(found == ["step 1", "charge your card"] * there, f"<body{body}> shows {found}")
+        check(found == ["step 1", "charge your card", "7 pears"] * there, f"<body{body}> shows {found}")
 
 
 def acted(b):
@@ -530,12 +546,20 @@ def acted(b):
     page = "<h1>Cart</h1><button onclick=\"%s\">Add</button><p id=out></p><p style='height:3000px'></p>"
     grows = "<h1>Cart</h1><p id=out style='height:3000px'></p><script>setInterval(async () => { if (await (await fetch('/poked')).text() !== 'Shut') out.style.height = '%s'; }, 50)</script>"
     add, opens, poke = {"name": "Add", "tap": "Add", "within": 2}, {"name": "Cart", "go": "/door", **OPEN}, {"name": "Poke", "act": ["poke"], "within": 2}
+    done = replay.do
+
+    def turning(browser, site, step, *rest):
+        found = done(browser, site, step, *rest)
+        if "act" in step:
+            browser.post("window/rect", width=700, height=900)
+        return found
     for what, does, last, comes in (
             ("nothing says", "out.textContent = 'Added'", add, False), ("what it waits for came", "out.textContent = 'Added'", {**add, "see": "Added"}, True), ("it was there already", "", {**add, "see": "Cart"}, False),
             ("it went", "this.remove()", {**add, "gone": {"css": "button"}}, True), ("a scroll", "", {"name": "Down", "scroll": 300}, True), ("a scroll and a dead button", "", {**add, "scroll": 300}, False),
-            ("an act that makes the page longer", "4000px", poke, True), ("an act that does nothing", "3000px", poke, False)):
+            ("an act while the page gets longer", "4000px", poke, False), ("an act that turns the screen", None, poke, True)):
         file = b.write("moved", name="acted", moved={"right": {"see": "Cart"}, "wrong": {"see": "Lost"}, "step": [opens, last]})
-        with mock.patch.object(Shop, "spoil", staticmethod(lambda path, answer, does=does, page=grows if last is poke else page: (200, page % does if path == "/door" else answer))), mock.patch.object(replay, "MOST", replay.SHOWN):
+        with mock.patch.object(Shop, "spoil", staticmethod(lambda path, answer, does=does, page=grows if last is poke else page: (200, page % (does or "3000px") if path == "/door" else answer))), mock.patch.object(replay, "MOST", replay.SHOWN), \
+                mock.patch.object(replay, "do", turning if does is None else replay.do):
             b.replay(file, b.new, "--prove")
         with contextlib.closing(sqlite3.connect(file.with_suffix(".replay.db"))) as db:
             got = db.execute("SELECT acted FROM try").fetchall()
@@ -550,10 +574,12 @@ UNSEEN = {
     "the slide before": "<div style='margin-left:300px;width:100px;overflow:hidden'><p style='margin-left:-100px;width:100px'>IT</p></div>",
     "past a page that can't be scrolled there": "<style>body { overflow-x: hidden }</style><p style='position:absolute;left:3000px'>IT</p>",
     "no size": "<p style='font-size:0'>IT</p>", "a choice not made": "<select><option>One<option>IT</select>"}
+UNDRAWN = {"opacity", "in one of no opacity", "visibility", "display", "folded", "no size", "a choice not made"}      # the rest are only out of sight
 SEEN = {
     "plain": "<p>IT</p>", "further down": "<p style='margin-top:4000px'>IT</p>", "in a list that scrolls": "<div style='height:50px;overflow:auto'><p style='margin-top:400px'>IT</p></div>",
     "a notice over it": "<div style='overflow:hidden;height:0'><p style='position:absolute;top:80px'>IT</p></div>", "fixed": "<p style='position:fixed;bottom:0'>IT</p>", "the choice made": "<select><option selected>IT</select>",
-    "contents": "<div style='display:contents'>IT</div>", "in a shadow": "<div><template shadowrootmode=open><p><slot></slot></p></template>IT</div>", "right to left": "<div dir=rtl>IT</div>"}
+    "contents": "<div style='display:contents'>IT</div>", "in a shadow": "<div><template shadowrootmode=open><p><slot></slot></p></template>IT</div>", "right to left": "<div dir=rtl>IT</div>",
+    "fixed in what moves it": "<div style='will-change:transform;height:3000px'><p style='position:fixed;bottom:0'>IT</p></div>", "in a body that scrolls": "<style>html { height: 100%; overflow: hidden } body { height: 100%; overflow: auto }</style><p style='margin-top:3000px'>IT</p>"}
 
 
 def seen(b):
@@ -565,6 +591,8 @@ def seen(b):
                 browser.go("data:text/html," + urllib.parse.quote("<!doctype html><h1>Shop</h1>" + page.replace("IT", "<b>Saved</b>" if "option" not in page else "Saved")), 5)
                 found = [replay.saw(browser, [{"see": look}], [], None)[1] for look in ("Saved", {"css": "b"} if "option" not in page else "Saved")]
                 check(found == [there, there], f"{how}: {there}, by its words and by a selector {found}")
+                gone = [replay.saw(browser, [{"see": "Shop", "gone": look}], [], None)[1] for look in ("Saved", {"css": "b"} if "option" not in page else "Saved")]
+                check(gone == [how in UNDRAWN] * 2, f"{how}: what's drawn at all isn't gone {gone}")
         finally:
             browser.quit()
 
