@@ -114,15 +114,20 @@ one good way to put a thing right.
 
 Words and what a selector finds are there if a person could see them, though
 they may have to scroll: not if they're hidden, wholly transparent, off the
-page, or cut off by a box they're in. Words of the color behind them, or under
-something else, do count. Those in a frame don't.
+page, or cut off by a box they're in. Words of the color behind them, under
+something else, or cut off by `clip-path`, an ellipsis or a line clamp, do
+count. Those in a frame or a closed shadow root don't, nor do what's typed in a
+field, an `<input>`'s own label, or what CSS adds as `content`.
 
 Words are looked for in each block of the page by itself, whatever their case
-and spacing. Where there's doubt it speaks against `right`: its words have to
-be whole ones, so "Saved" isn't there in "Unsaved changes", nor "1 charge" in
-"11 charge", "-1 charge" or "2 341 charge", while `wrong` finds its words inside
-others too. Only you can know what words mean: "Not paid" has the whole word
-"paid", so give enough of them, or a selector.
+and spacing. What's side by side in a flex box or a grid is one line if it's
+less than a letter's height apart: "1" and "item" are "1 item". Where there's
+doubt it speaks against `right`: what's `gone` in it may not be drawn at all,
+not even off the page or across two blocks, and its words have to be whole ones,
+so "Saved" isn't there in "Unsaved changes", nor "1 charge" in "11 charge", "-1
+charge" or "2 341 charge", while `wrong` finds its words inside others too. Only
+you can know what words mean: "Not paid" has the whole word "paid", so give
+enough of them, or a selector.
 
 What `has` found is printed with the proof. Read it: a missing icon's 404 is a
 fault in the console too, and what's gone from the page has `moved`.
@@ -130,11 +135,14 @@ fault in the console too, and what's gone from the page has `moved`.
 ## When it looks
 
 Before the last step the page is watched until it has been the same for 1 s, or
-for 10 s if it never is, so that what it does by itself isn't taken for the
-step's doing. Then the step is taken, and the page is looked at 5 times a
-second or so for that step's `within` (10 s). What it comes to counts: "Saved",
-with an error after it, is wrong. But the fault, once it came after the last
-step, is never forgotten: with what was expected after it, that's neither.
+for 10 s if it never is. **What it does by itself later than that is taken for
+the step's doing**, so if it goes on loading, have `ready` say when it's done.
+Then the step is taken, and the page is looked at 5 times a second or so for
+that step's `within` (10 s). What it comes to counts: "Saved", with an error
+after it, is wrong. But the fault, once it came after the last step, is never
+forgotten: with what was expected after it, that's neither. In a step that taps
+and then types, what comes after the tap is after the step. What was to be
+`still` is looked at all that time too.
 
 The fault may be that nothing happens: Add is pressed, and it still says "0
 items". So a `wrong` that was there right before the last step is the old page,
@@ -165,8 +173,8 @@ The line also says what the proof can't show:
   something, and nothing shows that the step did anything. A version where the
   button does nothing would look mended. Give the step a `see` of what it
   changes on either version, such as "Added", or a `gone`; a `scroll` that moves
-  the page will do, and so will an `act` that changes the window's or the page's
-  size.
+  the page will do, and so will an `act` that changes the window's size or
+  brings up a keyboard.
 - `wrong` was there before the last step. That's as it should be where the step
   is to mend it. If it would be there without that step, leave the step out.
 

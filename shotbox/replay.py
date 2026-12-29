@@ -21,8 +21,9 @@ from . import findings, targets
 from .findings import each
 from .options import Parser
 from .session import SessionError
-from .walk import (LOOKS, NOT_YET, SCRIPT, WITHIN, Broken, Leased, Secrets, Touched, because, brief, do, guarded,
+from .walk import (LOOKS, NOT_YET, PLACES, SCRIPT, WITHIN, Broken, Leased, Secrets, Touched, because, brief, do, guarded,
                    heard, leased, look, named, picture, plain)
+from .walk import moved as strayed
 from .webdriver import LOOPBACK, Refused, Silent
 
 RIGHT, WRONG, NEITHER, BOTH, WAVERED, BROKE = "right", "wrong", "neither", "both", "wavered", "broke"
@@ -185,7 +186,8 @@ const port = (e) => {
     return ports.get(e);
 };
 const port_ = (e) => {
-    if (!e || e === view || e === document.body) {
+    // A body scrolls by itself where the root has an overflow of its own; else the window has the body's.
+    if (!e || e === view || e === document.body && style(view).overflowX === 'visible') {
         const [x, y] = ['overflowX', 'overflowY'].map((o) => [view, document.body].map((b) => b ? style(b)[o] : 'visible').find((v) => v !== 'visible'));
         const back = style(view).direction === 'rtl';
         return [stuck(x) ? 0 : back ? -Infinity : -scrollX, stuck(y) ? 0 : -scrollY, stuck(x) || back ? innerWidth : Infinity, stuck(y) ? innerHeight : Infinity];
@@ -199,13 +201,15 @@ const port_ = (e) => {
     }
     return [stuck(s.overflowX) ? on[0] : around[0], stuck(s.overflowY) ? on[1] : around[1], stuck(s.overflowX) ? on[2] : around[2], stuck(s.overflowY) ? on[3] : around[3]];
 };
+/* Whether what's fixed or absolute in it goes by it. */
+const holds = (s) => [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter].some((v) => v && v !== 'none')
+    || /transform|translate|rotate|scale|perspective|filter/.test(s.willChange) || /paint|layout|strict|content/.test(s.contain) || s.contentVisibility === 'auto';
 /* And where the box itself can. */
 const place = (e) => {
     const at = style(e).position;
-    if (at === 'fixed') return [0, 0, innerWidth, innerHeight];
     let in_ = up(e);
-    while (at === 'absolute' && in_ && style(in_).position === 'static' && style(in_).transform === 'none') in_ = up(in_);
-    return port(in_);
+    while (/fixed|absolute/.test(at) && in_ && !holds(style(in_)) && (at === 'fixed' || style(in_).position === 'static')) in_ = up(in_);
+    return at === 'fixed' && !in_ ? [0, 0, innerWidth, innerHeight] : port(in_);
 };
 const shown = (e) => {
     if (style(e).visibility !== 'visible') return false;
@@ -213,29 +217,49 @@ const shown = (e) => {
     return !!e && e.checkVisibility({ checkOpacity: true });
 };
 """
-# Block by block, a line each, as innerText has them.
+# Block by block, a line each, as innerText has them, but for what's side by side in a flex or a grid. With an
+# argument that's true, what's drawn where nobody gets to is in it too.
 TEXT = DRAWN + r"""
-const range = document.createRange();
+const range = document.createRange(), reached = (at, r) => some(arguments[0] ? box(r) : both(at, box(r)));
+const inked = (n) => (range.selectNodeContents(n), range.getBoundingClientRect());
+/* What's between two in a row that are read as one line, or undefined. */
+const between = (a, b, s) => {
+    const [p, q] = [a, b].map(inked), [left, right] = s.direction === 'rtl' ? [q, p] : [p, q], gap = right.left - left.right, em = parseFloat(s.fontSize);
+    if (Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > Math.min(p.height, q.height) / 2 && gap >= -1 && gap < em) return gap < em / 10 ? '' : ' ';
+};
+const together = (nodes, s) => {
+    if (!/flex|grid/.test(s.display)) return nodes.map(read).join('');
+    let text = '', last, was = '';
+    for (const n of nodes) {
+        const said = read(n), one = said.trim();
+        if (!one) continue;
+        const space = last && !/\n/.test(was + one) ? between(last, n, s) : undefined;
+        text = space === undefined ? `${text}\n${said}` : text.trimEnd() + space + one;
+        [last, was] = [n, one];
+    }
+    return text;
+};
 const read = (n) => {
     if (n.nodeType === 3) {
         const e = n.parentElement || n.getRootNode().host, pre = /^(pre|break)/.test(style(e).whiteSpace);
         if (!n.data.trim()) return pre ? n.data : ' ';
         range.selectNodeContents(n);
-        if (!shown(e) || ![...range.getClientRects()].some((r) => some(both(port(e), box(r))))) return '';
+        if (!shown(e) || ![...range.getClientRects()].some((r) => reached(port(e), r))) return '';
         return pre ? n.data : n.data.replace(/\s+/g, ' ');
     }
     if (n.nodeType !== 1) return '';
     if (n.localName === 'br') return '\n';
     if (n.localName === 'select' && !n.multiple && n.size < 2)
-        return shown(n) && some(both(place(n), box(n.getBoundingClientRect()))) ? `\n${n.selectedOptions[0]?.label || ''}\n` : '';
+        return shown(n) && reached(place(n), n.getBoundingClientRect()) ? `\n${n.selectedOptions[0]?.label || ''}\n` : '';
     const in_ = n.shadowRoot || n, slotted = n.localName === 'slot' ? n.assignedNodes() : [];
-    const text = [...slotted.length ? slotted : in_.childNodes].map(read).join('');
+    const text = together([...slotted.length ? slotted : in_.childNodes], style(n));
     return /^(inline|contents|ruby)/.test(style(n).display) ? text : `\n${text}\n`;
 };
 return document.body ? read(document.body) : '';
 """
-PICKED = DRAWN + "return all(document).some((e) => e.matches(arguments[0]) && shown(e) && some(both(place(e), box(e.getBoundingClientRect()))));"
-SHAPE = "return [innerWidth, innerHeight, visualViewport.height, document.documentElement.scrollHeight];"
+PICKED = DRAWN + "return all(document).some((e) => e.matches(arguments[0]) && shown(e) && some(arguments[1] ? box(e.getBoundingClientRect()) : both(place(e), box(e.getBoundingClientRect()))));"
+# What a page can't change by itself: the window, and whether a keyboard is over it, which is more than a scrollbar.
+SHAPE = "return [innerWidth, innerHeight, innerHeight - visualViewport.height * visualViewport.scale > 60];"
 UNSPACED = ("CJK", "IDEOGRAPHIC", "HIRAGANA", "KATAKANA", "HALFWIDTH KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN")
 
 
@@ -278,9 +302,10 @@ def selectors(tables):
 
 def shows(is_there, look, fault, right):
     """Whether the page is as this look says. A check that can't be made says neither yes nor no. Where it's in
-    doubt whether words are there, that speaks against `right` and for `wrong`."""
+    doubt whether words are there, that speaks against `right` and for `wrong`. So of what's `gone`, where it's
+    `right`, nothing is drawn at all, not even where nobody gets to."""
     return (all(is_there(at, right) for at in each(look["see"]))
-            and not any(is_there(at, not right) for at in each(look.get("gone", [])))
+            and not any(is_there(at, not right, right) for at in each(look.get("gone", [])))
             and ("has" not in look or fault(look["has"]) is True)
             and ("no" not in look or fault(look["no"]) is False))
 
@@ -291,8 +316,13 @@ def saw(browser, right, wrong, fault):
         text = browser.run(TEXT)
         lines = [flat(line) for line in text.split("\n")]
 
-        def is_there(at, whole):
-            return browser.run(PICKED, at["css"]) if isinstance(at, dict) else says(lines, at, whole)
+        def is_there(at, whole, drawn=False):
+            if isinstance(at, dict):
+                return browser.run(PICKED, at["css"], drawn)
+            if not drawn:
+                return says(lines, at, whole)
+            all_ = [flat(line) for line in browser.run(TEXT, True).split("\n")]
+            return says(all_, at, whole) or says([" ".join(filter(None, all_))], at, True)
         return text, any(shows(is_there, look, fault, True) for look in right), any(shows(is_there, look, fault, False) for look in wrong)
     except Refused as e:
         if e.code not in NOT_YET:
@@ -323,8 +353,9 @@ def settle(glance, within, hold):
         time.sleep(0.2)
 
 
-def faults(browser, checks, moved):
-    """Asks for one of findings.FAULTS: whether the page has it, or None where that can't be told."""
+def faults(browser, checks, moved, acted=True):
+    """Asks for one of findings.FAULTS: whether the page has it, or None where that can't be told. What the console
+    said before the last step `acted` isn't of it."""
     noise, unsure, seen = [], {}, {"moved": moved}
 
     def fault(name):
@@ -335,7 +366,7 @@ def faults(browser, checks, moved):
         except Broken as e:
             found, why = [], str(e)
         if name == "console":       # told once each
-            noise.extend(found)
+            noise.extend(found if acted else [])
             found = noise
         unsure.pop(name, None)
         if not found and why:
@@ -375,10 +406,25 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
     asked = {look.get(key) for look in right + wrong for key in ("has", "no")}
     *parts, last = [(n, part) for n, step in enumerate(steps, 1) for part in (parted(step) if n == len(steps) else [step])]
     glances, moved, was = [], [], {}
-    before, *_ = faults(browser, case.checks, [])
+    before, *_ = faults(browser, case.checks, [], False)
     fault, unsure, seen = faults(browser, case.checks, moved)
 
+    def follow(still):
+        """What was to be still can move later than the step's own look at it."""
+        was["marks"] = browser.marks.get(still) or was.get("marks")
+        try:
+            at = browser.run(PLACES, still)
+        except Refused as e:
+            if e.code not in NOT_YET:
+                raise
+            return      # a page on its way to another
+        if at and at == was.get("at") and not moved:
+            moved.extend(strayed(was["marks"], {name: where for name, *where in at}))
+        was["at"] = at
+
     def glance(acted):
+        if acted and "moved" in asked:
+            follow(last[1]["still"])
         shown = saw(browser, right, wrong, fault if acted else before)
         if not acted:
             was.update(met=met(browser, last[1]), shape=browser.run(SHAPE))
@@ -415,6 +461,8 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
         taken(part, glance)
         where, within = "after the last step", part.get("within", WITHIN)
         settle(glance, within, within if hold is None else hold)
+        if was.get("at") == []:
+            raise Broken(f"nothing on the page is {part['still']} any more")
         # A step that only scrolls breaks if nothing moved.
         return ended("", was.get("met") is False or "scroll" in part and not ACTS & {*part} or "act" in part and browser.run(SHAPE) != was["shape"])
     except Exception as e:
@@ -636,6 +684,7 @@ def run(a, secrets):
     there = urlsplit(a.site)
     if there.scheme not in ("http", "https") or not there.hostname or "@" in there.netloc or there.path.strip("/") or there.query or there.fragment:
         raise SessionError("--site is an address, http:// or https://, with no user in it, and nothing after the host and port: a step's `go` says the path")
+    a.site = a.site.rstrip("/")
     if there.hostname not in LOOPBACK and not a.not_local:
         raise SessionError(f"{there.hostname} isn't this machine. Each finding's steps are taken up to {MOST} times, and what they buy, send or delete "
                            "there is really bought, sent or deleted each time. With --not-local that's fine")
