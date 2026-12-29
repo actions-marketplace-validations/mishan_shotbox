@@ -510,6 +510,13 @@ for case, sec in [
           and "range" not in said["notes"][0],
           f"contrast --from --json: unseen in first look then {case} ({st}, {out}, {err!r})")
 
+# An edge that's a note for having moved leaves the text's own answer whole.
+st, out, err = contrast([W, node("frame/button[0]", "button", "Hi", bounds=[10, 10, 60, 20], id=":1.7/1", moved=True)],
+                        FAINT, "--json", "--edges", "3", samples=[(DARK, 0, 0)])
+said = [n for n in json.loads(out[0])["notes"] if n["note"].startswith("text changing")]
+check(len(said) == 1 and "range" in said[0] and said[0].get("why", "").startswith("Its contrast changed"),
+      f"contrast --from --json: a changing text whose edge wasn't seen and moved ({st}, {out}, {err!r})")
+
 # What moved, by more than its first picture.
 moved = label(moved=True, id=":1.7/1")
 for case, nodes, screen, args, more, want in [

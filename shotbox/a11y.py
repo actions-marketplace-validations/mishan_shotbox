@@ -3848,7 +3848,8 @@ def both_looks(first, second, still):
         for i, n, what in got:
             if unseen_moved(n, k) or (not drew_was and n.get("_moved") and k in n._drew and i != 0):
                 n._drew[k] = False
-                if (n.pop("range", None) is not None
+                # The range is its text's or graphics', not its edge's.
+                if (k != "edge" and n.pop("range", None) is not None
                         and n.get("_why", "").startswith("Its contrast changed")):
                     n.pop("_why", None)
                 noted.append(n)
