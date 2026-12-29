@@ -1,29 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — 2026-12-29
+
+Web pages: what's wrong with a page's layout, what a press or a tap really
+does, what a change did to every screen, and the same steps walked in many
+browsers, a clean Android phone's among them. What testing found becomes one
+page, and `replay` says whether each finding is fixed. `check` says in one
+report what's wrong with a program's window.
 
 ### Changes to check when upgrading
-
-- Chrome's and Edge's drivers on this machine have to be on a port that
-  browsers don't let a page ask, so that a web page can't use them. A
-  `webdriver` or `command` target with one on another port is refused:
-  [targets.md](docs/targets.md) names the ports. The Android target picks
-  one by itself. Use a current geckodriver.
-
-- An Android target's phone has 2 GB and 3 cores by default, not 4 GB
-  and 4, and needs 4 GB free, not 6: it passes the same walkthroughs.
-  Its screen is 720x1600 at 280 dpi, the same 411 dp wide as before,
-  so its screenshots are smaller. `ram_mb` is now what the phone gets:
-  the emulator raised anything less than 4096 to 4096 for some images.
-  The first `target up` makes its snapshot again.
-
-- A tree saved by `a11y contrast --save` before this release leaves out
-  every read-only text view outside a web page when measured again with
-  `--from`: it doesn't say whether anything's in it. Save it again.
-
-- `layout` and `sweep` look for one kind more, `faint`, so a sweep can find
-  faults its `known` file doesn't have. Fix them, `ignore` them, or save it
-  again.
 
 - A lint or contrast line on an editable field in a web page no longer
   ends with what's typed in it, only its field's name, if it has one:
@@ -38,139 +23,95 @@
 
 ### Added
 
-- A target of the kind `browser` is one of this machine's, in a sealed session
-  that reaches only the ports it's lent; `target found` prints those that can
-  be driven, and `target --config FILE` takes the targets from another file.
-- `shotbox.lent()` lends a script a target's browser, and `target list --json`
-  is for programs.
-- `target up --proxy N` has a target's browser go by a proxy of yours, or fails.
-- `walk` takes `--config`, `--port`, `--proxy`; `--lacks`, by which a step with
-  `needs` isn't tried where they're lacking; and `--findings`, for its
-  page: a critical or major one makes it exit 1.
-- A broken step whose driver gives its reason on a second line tells that too.
-- `layout` and `sweep` find an icon button's icon, or the edge of a field,
-  check box or switch, with less than 3:1 contrast (WCAG 1.4.11): kind
-  `faint` ([node.md](docs/node.md#layout)).
+#### Web pages, in the Node package, with Playwright
 
-- `shotbox findings FILE.toml --out DIR` checks what testing found and
-  makes one page of it; `--draft` starts the file from a walk's results.
-- A finding can carry the steps that show it, as a walk has them, and what
-  to look for, right and wrong. `shotbox replay FILE.toml --prove` takes them
-  on the version it was found on, until the fault has shown 3 times.
-  Without `--prove` it takes them on a new version, and says of each finding
+- `layout(page)` measures a page as it stands and returns what's wrong with
+  its layout: what's cut off, covered, overlapping, past the page's sides,
+  too small to touch, broken or squeezed; an icon, or a field's edge, under
+  3:1 (`faint`, WCAG 1.4.11); and, with axe-core installed, low contrast. What's
+  meant can be ignored, with a reason. [node.md](docs/node.md#layout).
+- `sweep(context, pages)` runs it on each page at each width, theme and text
+  size, and says each fault once, with a small picture. With a list saved at
+  the last release, only what's new is left to look at.
+  [node.md](docs/node.md#sweep).
+- `spots(page)` asks, pressing nothing, what a press would reach, and returns
+  what looks pressable but does nothing, is covered, or works another control;
+  `sweep` does it too with `spots: true` (#408). [node.md](docs/node.md#spots).
+- `taps(page, { target })` taps a page in Chromium as a person on a phone
+  does, and says what became of each tap: answered, late, covered, moved,
+  swallowed by a redraw, ignored, or unclear. [node.md](docs/node.md#taps).
+- `shoot(context, pages)` and `beforeAfter(browser, before, after)` picture
+  each page in two builds and make one HTML page of what changed, the most
+  changed first. It works offline, and says which pages it can't vouch for.
+  [node.md](docs/node.md#before-and-after).
+- `flows()` and `shotbox-flows FLOW.yaml --shots DIR --out DIR` draw a
+  feature's screens and the ways between them as a page; `checkFlow()` and
+  `--check` check the flow file against its pictures. The package now depends
+  on `yaml` and `@dagrejs/dagre`. [node.md](docs/node.md#flows).
+
+#### Walks, targets and findings
+
+- `shotbox walk WALK.toml --on TARGET --out DIR` takes the same steps in each
+  target's browser and makes one page of them, with a picture of each: works,
+  broken or not tried. Its `[checks]` look each page over for sideways
+  scrolling, words cut off, covered controls and console errors; `--slow` is a
+  slow phone; `--join` makes one page of walks from several machines.
+  [walk.md](docs/walk.md).
+- `shotbox target up NAME --port N` lends a test a browser that WebDriver
+  drives, by the target's kind: a clean Android phone in the emulator, which
+  reaches the host's port N and nothing else; a sealed browser of this
+  machine; a real phone or tablet plugged in by USB, which isn't sealed; one
+  that's already running; or one that a program of yours starts. `target act`
+  does what WebDriver can't, and `shotbox.lent()` lends one to a script.
+  [targets.md](docs/targets.md).
+- `shotbox findings FILE.toml --out DIR` checks what testing found and makes
+  one page of it; `--draft` starts the file from a walk's results.
+  [findings.md](docs/findings.md).
+- `shotbox replay FILE.toml` takes a finding's steps on a new version, and says
   whether it's fixed, still there or couldn't be told, which is also its exit
-  status; `--out DIR` makes a page of them with a picture from before and one
-  from now. [docs/replay.md](docs/replay.md).
+  status. `--prove` first shows, on the version it was found on, that the steps
+  bring the fault out. [replay.md](docs/replay.md).
 
-- `key` takes X11's names for the symbols of printable ASCII, as
-  `xdotool` does: `exclam`, `at`, `question`, `underscore` and the rest,
-  which need no quoting in a shell (#421).
-- An unknown option's error names the likely one, by its spelling or as a
-  known guess: `start --size 800x700` asks if you meant `--screen` (#418).
-- `shotbox target up NAME --port N` lends a test a clean Android phone, in
-  the emulator, whose Chrome WebDriver drives and which reaches the host's
-  port N and nothing else; `target act` does what WebDriver can't: back,
-  the keyboard, rotation, permission questions. [docs/targets.md](docs/targets.md).
-- An `android-device` target is a real phone or tablet plugged in by USB.
-  It isn't sealed; what a lease changes on it is put back at the end:
-  [docs/targets.md](docs/targets.md#a-real-phone-or-tablet).
-- `shotbox walk WALK.toml --on TARGET --out DIR` takes the same steps in
-  each target's browser and makes one page of them, with a picture of each:
-  works, broken or not tried. A `webdriver` target is a browser that's
-  already running. [docs/walk.md](docs/walk.md). `--slow` keeps the page busy
-  as each tap begins, as a slow phone is, in Chrome, and a step's `again`
-  taps twice with a set gap.
-- A walk's `[checks]` look each page over for sideways scrolling, words cut
-  off, covered controls and console errors. Its steps can run a command
-  before or after, scroll, wait for something to go, look inside one part of the
-  page, and hold things still. `--short` leaves out the steps marked `full`,
-  and `--join` makes one page of walks taken on several machines.
-- A target of the kind `command` is started and worked by a program of yours.
-  A walk touches and types on it by its own actions.
+#### Programs with a window
 
-- `shotbox-flows FLOW.yaml --shots DIR --check` and `checkFlow()` in the
-  Node package check a flow file, a feature's screens and the ways between
-  them, against their pictures: a screen nothing leads to or without its
-  picture, an arrow to nothing, a picture no screen uses, and more.
-  `--out DIR` and `flows()` write the flow as a page: a diagram, and a card
-  for every screen with its picture and its ways in and out, and a canvas of
-  the screens to pan, zoom and open. The
-  package now depends on `yaml` and `@dagrejs/dagre`.
-- `click X Y --expect-change [SECS]` fails if the click changes nothing on
-  the screen within SECS (5). `click(expect_change=SECS)` in Python, which
-  raises `Unchanged`, and in `play` scripts.
-- `shotbox check --window RE -- COMMAND` says in one report what `a11y
-  lint`, `a11y contrast` and `a11y tabwalk --visible` find wrong in a
-  program's window, or with no COMMAND, in one of the session it's run
-  in. It exits 2, not 0, where something couldn't be checked, and the
-  same with `--json`. `--known FILE` lists problems that don't fail, each
-  with why. `Screen.check()` does it in Python.
-- `a11y lint --from FILE` lints a tree saved with `a11y tree --json`, with
-  no session, display or PyGObject: the same lines, JSON and exit status
-  as live. `shotbox.a11y.lint(nodes)` does it in Python. For it, `a11y
-  tree --json` saves what the lint reads live, where it isn't the
-  default: `"drawn": false` for a node showing with no size, a web
-  node's `dom` and `text` where the lint could find it wrong. With
-  `--window`, `a11y tree` (and the Python and MCP tree) lists each
-  program that didn't answer that the lint counts, one that may own a
-  window it picks, as well as one that stopped as it was read.
-- `a11y lint` takes a role by libatspi's name for it, as a saved tree
-  has it, so on an older libatspi it also finds an unnamed switch.
-- `a11y contrast --save DIR` writes the tree and pictures it measured, and
-  `a11y contrast --from DIR` measures them again with no session, display
-  or PyGObject: the same lines, JSON and exit status as the live run. The
-  pictures are screenshots, and can show what's typed in a field; the
-  tree never has an entry's or text area's text. For GTK 4, it keeps what
-  the search for its text read and drew (`gtk4.json`, `shapes.json`), so
-  it's measured from a file as it was live, with no fonts; what's typed
-  in a field, which that search reads, is in `fields.json` alone.
-- `a11y contrast` takes a role by libatspi's name for it too, so on an
-  older libatspi a toolkit's own switch is left out as a switch is.
-- `layout(page)` in the Node package measures a page in Playwright as it
-  stands and returns what's wrong with its layout: text and pictures cut
-  off, controls and text covered, what's past the page's sides, overlaps,
-  small touch targets, broken pictures and values, squeezed columns, and
-  what spills from its card, and, with axe-core installed, low contrast.
-  Each has a selector and a box, and what it couldn't tell is said. It
-  changes nothing on the page. What's meant can be ignored by selector and
-  kind, with a reason.
-- `spots(page)` in the Node package asks, spot by spot and pressing nothing,
-  what a press would reach, and returns what looks pressable but does
-  nothing, such as words lying over a card's stretched link, what's covered
-  and by how much, and where a press works another control. `sweep` does it
-  too with `spots: true`, and marks the spot in the picture (#408).
-- `sweep(context, pages)` in the Node package runs `layout` on each page at
-  each width, theme and text size and says each fault once, with a small
-  picture of it. It compares what should be the same from page to page, such
-  as a row's photo, and with a list saved at the last release only what's
-  new is left to look at.
-- `shoot(context, pages)` and `beforeAfter(browser, before, after)` in the Node
-  package take a picture of each page at each width, theme and text size from
-  two builds, and of its window from top to end, and make one HTML page of what
-  changed: the most changed first, cropped to the change, to flip by a tap or a
-  swipe on a phone. It works offline, and says what couldn't be drawn, what was
-  masked, and which pages can't be vouched for: still loading, a piece that
-  failed, a box that scrolls.
-- `flicker --frames DIR` keeps the watch, each picture that changed and
-  when, and `flicker --from DIR` looks at it again with no session or
-  display: the same lines, warnings and exit status as live. In Python,
-  `shotbox.flicker.watch(frames, size, seconds)` does it on frames in
-  memory, for a test with frames made by hand at exact times.
-- `taps(page, { target })` in the Node package taps a page in Playwright's
-  Chromium as a person on a phone does, and says what became of each tap:
-  answered, late, covered and by what, moved, swallowed by a redraw, or
-  ignored, with what was under the finger, when its request left and when
-  the page answered. A tap it can't tell of is said to be unclear, and
-  counted with those that went wrong.
+- `shotbox check --window RE -- COMMAND` says in one report what `a11y lint`,
+  `a11y contrast` and `a11y tabwalk --visible` find wrong in a program's
+  window. It exits 2, not 0, where something couldn't be checked. `--known
+  FILE` lists problems that don't fail, each with why. `Screen.check()` does it
+  in Python. [accessibility.md](docs/accessibility.md#everything-at-once).
+- `click X Y --expect-change [SECS]` fails if the click changes nothing on the
+  screen within SECS (5): `click(expect_change=SECS)` in Python, which raises
+  `Unchanged`, and in `play` scripts.
+- `a11y contrast --save DIR` keeps a run, and `--from DIR` measures it again
+  with no session, display or PyGObject: the same lines, JSON and exit status.
+  The pictures are screenshots, and can show what's typed in a field; for
+  GTK 4, `fields.json` has it too.
+  [accessibility.md](docs/accessibility.md#from-a-saved-run).
+- `a11y lint --from FILE` does the same with a tree saved by `a11y tree
+  --json`, which now has what the lint needs, and `shotbox.a11y.lint(nodes)` in
+  Python. With `--window`, `a11y tree` also lists each program that didn't
+  answer and may own the window.
+- `flicker --frames DIR` keeps the watch, and `flicker --from DIR` looks at it
+  again. `shotbox.flicker.watch(frames, size, seconds)` does it on frames in
+  memory, for a test.
+- `a11y lint` and `a11y contrast` take a role by libatspi's name for it, so on
+  an older libatspi the lint also finds an unnamed switch.
+- `key` takes X11's names for the symbols of printable ASCII, as `xdotool`
+  does: `exclam`, `at`, `question`, `underscore` and the rest (#421).
+- An unknown option's error names the likely one: `start --size 800x700` asks
+  if you meant `--screen` (#418).
 
 ### Fixed
 
-- `sweep` and `shoot` called a page a fault in Firefox when the server
-  answered 304, not modified, for one it had already (#441).
 - `check` and `a11y tabwalk` stopped at the toolbar in Playwright's Firefox,
   which marks two nodes focused as Tab goes into the page (#442).
-- `a11y contrast` said text wasn't seen if it moved just before its picture.
-  It looks once more then, and says so if it still can't tell (#443).
+- `a11y contrast` said text wasn't seen if it moved just before its picture,
+  or measured what had come to be drawn in its place, a list's next row, say.
+  It looks once more at whatever moved, about 3 s more on a page where
+  something always moves, and says so if it still can't tell (#443, #453).
+- `a11y contrast --edges` could leave out an empty field in a web page in
+  Firefox, which may not say where it is the first time it's asked, and said
+  nothing of it. It asks again now, as it did for text.
 - `a11y lint` missed pictures with no `alt` in a web page: Chromium names
   the main one itself (`To get missing image descriptions, open the context
   menu.`). In Firefox it could miss any node with no name: Firefox says
@@ -197,7 +138,6 @@
 - `a11y tabwalk --window RE` fails, naming the modal window, where RE's
   window is behind one of its program's, rather than walk the keys the
   modal one has. A walk cut short by `--max` says to raise it.
-
 - `drag` does a drag and drop in GTK 4, and in GTK 3 on Wayland, where
   nothing was dropped: it takes a third of a second now, not a few
   milliseconds, which the program saw as one move.
