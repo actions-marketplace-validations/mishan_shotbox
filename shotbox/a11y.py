@@ -3824,7 +3824,8 @@ def both_looks(first, second, still):
                 if left[run] < 0:
                     more.append(a)
         if now and len(now) >= now[0][1].get("_lines", 1) and all(
-                k in n._drew and not n.get("_moved") for _, n, _ in now):
+                k in n._drew and not n.get("_moved") and not (fell and i == 2 and not n._drew[k])
+                for i, n, _ in now):
             got = now
         elif now and len(now) >= now[0][1].get("_lines", 1) and all(failed(*a[:2], k) for a in now):
             got = fell + more

@@ -400,7 +400,8 @@ for what, ways, args in [("text", ["dark", "faint", "none", "small"], ["--passes
             said = ["passes" if " passes " in line else "too small" if " too small " in line else
                     "moved" if "it moved while" in line else "fails"
                     for line in out if line.startswith(f"frame/{what}[{i}]: ")]
-            want = (VERDICT[a[0]] if not a[1] else VERDICT[b[0]] if b and not b[1] else
+            want = (VERDICT[a[0]] if not a[1] or (a[0], b) == ("faint", ("small", False)) else
+                    VERDICT[b[0]] if b and not b[1] else
                     "fails" if "faint" in (a[0], b and b[0]) else
                     VERDICT[a[0]] if a[0] in SHADES else "moved")
             if said != [want]:
