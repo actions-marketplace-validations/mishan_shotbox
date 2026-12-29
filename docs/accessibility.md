@@ -879,7 +879,19 @@ measured, though the first picture caught it blinked off. A control or
 image is judged the same way (`graphics changing: …`). Blinked off,
 text is the color of its background, 1:1, but only while its node is
 where it was: text that's moved, scrolling by, isn't blank where it
-was first seen. A ratio that changes by less than 0.05 is a level's
+was first seen. Where nothing was drawn (text not seen or too small to
+measure, or an edge of 1.00:1) and the node has moved since it was read,
+the whole window is looked at once more. What held still in the first
+look keeps what was said of it; what moved, or is new, is judged by the
+second, but a failure the first measured stands. What the second
+couldn't settle, as it moved again, has gone or is partly out of view,
+keeps any ratio the first measured, and if
+neither look saw it drawn it's a note,
+`PATH: text not measured, couldn't tell: it moved while it was looked
+at`. After a look of 20 s or more there isn't another, and the note says
+so. A program that doesn't answer where a node is now says nothing of
+its moving, so that's taken to have held still. A ratio that changes by
+less than 0.05 is a level's
 flicker, and hasn't. A caret blinks only in what's being edited, which
 isn't measured. A check with anything to measure takes at least 1.85
 s, then: up to that much more where measuring took less, as on a GTK 3
@@ -925,9 +937,10 @@ counts. libadwaita 1.5 names its dialogs nothing, so one is said by
 the first name in it: its title, if it shows one.
 
 The exit status is 1 if anything failed, 0 if what was measured passed, and 2 if
-nothing was measured at all and GTK 4's was left out: a window on GTK
-4.14 or later none of whose text was found, `shotbox: nothing measured:
-...` (text too small to measure, alone, doesn't fail). With `--json` it's 0
+nothing was measured at all and something was left out, `shotbox:
+nothing measured: ...`: a window on GTK 4.14 or later none of whose text
+was found, or one whose text all moved while it was looked at
+(text too small to measure, alone, doesn't fail). With `--json` it's 0
 with failures, which the lines say, and 2 when nothing was measured,
 with `--strict` too. It's 2 as well, `shotbox: not all checked`, if a
 program didn't answer, as for `lint`.
@@ -953,8 +966,10 @@ node, only where it isn't the default: a window's `toolkit` and its
 only `"filled": true`; the `runs` of a web node's own text, each with
 its `run`, `look` (its text attributes) and `bounds`; GTK 3's `switch`
 and own `color`; `large` text; `shut_by`, the name of a modal window
-shutting a window off; `"drawn": false` and `moved` (since the first
-picture); and `dom` and `text` for each node that could be said. Then
+shutting a window off; `"drawn": false` and `moved` (since it was
+read); its `id`, the same in both looks; and `dom` and `text` for each
+node that could be said. `second` holds the second look, if there was
+one, as a directory like this one. Then
 `pictures.json`, which names the PNGs: `picture.png`, the screen as
 first pictured, and each sample after it (`samples`, each with the
 `x` and `y` it's from), and each control not seen with the pointer

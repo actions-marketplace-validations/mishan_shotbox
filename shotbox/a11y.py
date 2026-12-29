@@ -2224,7 +2224,7 @@ def for_contrast(Atspi, nodes):
 
 
 def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore=(),
-             large=3.0, strict=False, keep=None, kept=None):
+             large=3.0, strict=False, keep=None, kept=None, again=False):
     """What's drawn with too little contrast, as (node, what), measured on a
     picture of the screen, `window` raised, in each node's bounds: text (a
     web node's own, run by run, runs()), and a button, link, tab
@@ -2248,7 +2248,9 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
     measured, is a note. With `keep`, a dict, what it measured is put in
     it, for save_contrast(); with `kept`, saved_contrast()'s, that's
     measured, with nothing read live: GTK 4's from what its search read and
-    drew live, and notes where the run was saved without it."""
+    drew live, and notes where the run was saved without it. Where nothing
+    was drawn and the node has moved, all of it is looked at once more,
+    `again`, and what moved is judged by both looks (both_looks())."""
     skip = ignored(ignore, web=filed if kept else True)
     # What GTK 4's search read and drew live, from a run saved with it.
     g4 = kept.get("gtk4") if kept else None
@@ -2258,6 +2260,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
         Atspi = atspi()
         if window:
             toplevels(Atspi, window, timeout)
+        began = time.monotonic()
         screen = Screen()
         try:
             raise_window(screen, window)
@@ -2550,10 +2553,21 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
     for n in [] if kept else nodes:
         if kind(n) and wording(n):
             n["_runs"] = runs(n)
+    for n in nodes:
+        for line in n.get("_runs", ()):
+            line["_lines"] = len(n._runs)
     measured = [r for n in nodes if kind(n) for r in n.get("_runs", [n])]
-    problems, passes, notes, behind, whys, count, taken = [], [], [], [], [], 0, []
+    problems, passes, notes, behind, whys, taken = [], [], [], [], [], []
     unseen_controls, failed = [], []   # the problems whose lines need more read live
-    uncounted = set()   # what's measured only by its pictures, if at all
+    # Each one's "text", "graphics" or "edge", and whether enough of it was
+    # drawn to measure.
+    for n in [*nodes, *measured]:
+        n["_drew"] = {}
+
+    def has_edge(n):
+        return n._showing and (n.role in edged or (
+            n.role == "text" and "editable" in n.states)) and not n.get("_switch")
+
     trusted = g4["trusted"] if g4 else os.environ.get("SHOTBOX_TRUST_GTK4_BOUNDS") == "1"
     def relative(n):
         """`n`'s extents in its parent's, as GTK says them."""
@@ -3309,6 +3323,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
         if why != "partly out of view" or not out_of_view(n):
             return False
         hidden.add(n.path)
+        n["_hidden"] = True
         notes.append((n, f"{k} not measured: not shown (scrolled out of view, or hidden)"))
         return True
 
@@ -3410,6 +3425,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
         seen = found.get(n.path)
         if n.path in hidden:
             notes.append((n, f"{k} not measured: not shown (scrolled out of view, or hidden)"))
+            n["_hidden"] = True
             continue
         if n.path in late:
             notes.append((n, f"{k} not measured: no time left to look for it"))
@@ -3431,7 +3447,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
         dim = ((g4["raised"] if g4 else window) and n.path in found and not seen
                and refused.get(n.path, ("",))[0] != "twin" and faint(n, least))
         if dim:
-            uncounted.add(id(n))
+            n._drew[k] = True
             taken.append((n, k, least, at, overlap(room(n), [0, 0, pic.width, pic.height]),
                           False, ""))
             problems.append((n, f"{k} not found, but nothing where it can be has the contrast "
@@ -3473,7 +3489,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
         # Its coverage says a small glyph's color, which its core is too
         # small to.
         small = got and got[3] < SMALLEST and not got[4]
-        count += bool(got and not small)
+        n._drew[k] = bool(got and not small)
         if small:
             notes.append((n, f"{k} too small to measure, {got[3]} pixels"))
         elif got is None and lent:
@@ -3488,7 +3504,6 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
             problems.append((n, f"{k} not seen: nothing drawn on {back}"))
             if n.role in controls:
                 unseen_controls.append((len(problems) - 1, box, at))
-            uncounted.add(id(n))
             taken.append((n, k, least, at, box, None, ""))
         elif got:
             moved = (f"; moved {seen[1][0]},{seen[1][1]} px, as " + (
@@ -3522,15 +3537,21 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
             taken.append((n, k, least, at, box, seen and seen[2], moved))
     # What's read live of what was measured, now the sampler's done, as
     # hovered() needs: how a control not seen is with the pointer over it,
-    # the color GTK 3 says failing text is, and whether what changed in a
-    # sample has moved.
-    if not taken:
+    # the color GTK 3 says failing text is, and what has moved.
+    if not (taken or edges or any(n._drew for n in measured)):
         stop.set()
     sampler.join()
     rs = set(regions.values())
     samples = [{r: crops_of(p, r, x0, y0) for r in rs} for p, x0, y0 in shots]
+    # Read only now: Chromium can draw a move some 0.4 s before it says where
+    # things are.
+    asked = [n for n in nodes if kind(n) or has_edge(n)]
+    if not kept:
+        mark_moved(Atspi, asked, screen.backend.windows(screen.env))
     hovers = dict(kept["hovers"]) if kept else {}
     for i, box, at in unseen_controls:
+        if problems[i][0].get("_moved"):
+            continue
         # A control can be drawn only when the pointer's over it: a tab's
         # close button. Say how it is then, to tell.
         if not kept:
@@ -3546,20 +3567,6 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
         said = said_color(Atspi, problems[i][0])
         if said:
             problems[i][0]["_color"] = said
-    where = None
-    for n, *_ in [] if kept else taken:
-        region = regions.get(id(n))
-        if region and any(s[region] != crops_of(pic, region) for s in samples):
-            where = where or (Screen(), {})
-            try:
-                still = place(Atspi, n, where[0].backend.windows(where[0].env),
-                              where[1]) == parents.get(n.path, n).bounds
-            except Exception:   # gone since
-                still = False
-            if not still:
-                parents.get(n.path, n)["_moved"] = True
-    if where:
-        where[0].close()
     for i, got, head, moved in failed:
         said = problems[i][0].get("_color")
         # Light or small text covers no pixel whole, so measures short of
@@ -3617,7 +3624,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
                     r = picture.text_contrast(
                         picture.Picture(wide, high, rows), [box[0] - x0, box[1] - y0, *box[2:]],
                         drawn and (drawn[0] - x0, drawn[1] - y0, drawn[2]))
-                if not r and parents.get(n.path, n).get("_moved"):
+                if not r and n.get("_moved"):
                     continue
                 got.append(r or (1.0, None))
         finally:
@@ -3629,7 +3636,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
         passes = [p for p in passes if p[0] is not n]
         problems = [p for p in problems if p[0] is not n]
         n["range"] = [float(lo), float(hi)]
-        count += id(n) in uncounted
+        n._drew[k] = True
         end = got[-1] if got[-1][0] < least else got[0]
         colors = f", {picture.hex_of(end[1])} on {picture.hex_of(end[2])}" if end[1] else ""
         if got[0][0] >= least:
@@ -3647,9 +3654,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
             if why not in whys:
                 whys.append(why)
     if edges:
-        kinds = [n for n in nodes if n._showing and (
-            n.role in edged or (n.role == "text" and "editable" in n.states))
-            and not n.get("_switch")]
+        kinds = [n for n in nodes if has_edge(n)]
         edging = [n for n in kinds if not disabled(n) and not covered(n, "edge")]
         late = [n for n in kinds if gtk4(n) and gtk4(n) not in GTK4_BOUNDS
                 and gtk4_release(n) >= (4, 14, 6) and not trusted and n.bounds]
@@ -3668,11 +3673,11 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
                 notes.append((n, "edge not measured: outside the screen"))
                 continue
             got = box and picture.edge_contrast(pic, box)
-            count += bool(got)
             # A field's edge can be what it's in: a frame's.
             field = n.role in ("text", "combo box")
             if not got:
                 continue
+            n._drew["edge"] = ratio_text(got[0]) != "1.00"
             colors = (f"{ratio_text(got[0])}:1, {picture.hex_of(got[1])} by "
                       f"{picture.hex_of(got[2])} (at least {edges:g})")
             moved = f"; moved {at[0]},{at[1]} px, as found drawn where it can be" if at else ""
@@ -3689,16 +3694,35 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
             elif at:
                 # What it's in is put off by its own padding, not as far.
                 if field:
-                    count -= 1
+                    del n._drew["edge"]
                     wrong(n, "edge", "its own edge is faint, and what it's in can't be placed")
                 else:
                     problems.append((n, f"edge {colors}{moved}"))
             elif field and framed(n, box):
+                n._drew["edge"] = True
                 passes.append((n, f"edge passes, drawn by what it's in; its own {colors}"))
             else:
                 problems.append((n, f"edge {colors}"))
+    lists = problems, passes, notes, behind
+    if not again and any(unseen_moved(n, what.split()[0]) and not skip(n, what)
+                         for those in lists for n, what in those):
+        second, after, took = None, {}, 0 if kept else time.monotonic() - began
+        if "second" in kept if kept else (
+                took < SLOW and time.monotonic() + 2 * took + timeout < ENDS):
+            try:
+                second = contrast(window, text, graphics, edges, timeout, (), large, False, after,
+                                  kept["second"] if kept else None, True)
+            except Exception:   # its window has gone, say
+                if kept:
+                    raise
+        if second and keep is not None:
+            keep["second"] = after
+        problems, passes, notes, behind = lists = both_looks(
+            lists, second and second[:4], {who(n) for n in asked if not n.get("_moved")})
+        whys = list(dict.fromkeys(whys + (second[4] if second else []) + [MOVED]))
+    count = sum(n._drew.get(what.split()[0], False) for those in lists for n, what in those)
     said = problems + passes + notes + behind
-    for d in nodes:
+    for d in [] if again else nodes:
         if (d.role == "document web" and d._showing
                 and not any(within(n.path, d.path) for n, _ in said)
                 and any(o._showing and (o.get("_filled") or o.get("_contents", "").replace(
@@ -3717,12 +3741,103 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
     notes = [(n, what) for n, what in notes if not skip(n, what)]
     # What's scrolled out of view isn't there to measure, as GTK 3's and
     # browsers' rows aren't, which aren't said at all.
-    failing = [Noted(note) for note in notes if strict and note[0].path not in hidden]
+    failing = [Noted(note) for note in notes if strict and "_hidden" not in note[0]]
     problems = [(n, what) for n, what in problems if not skip(n, what)] + failing
     notes = [note for note in notes if note not in failing]
     return (problems, [(n, what) for n, what in passes if not skip(n, what)], notes,
             [(n, what) for n, what in behind if not skip(n, what)],
             [w for w in whys if any(n.get("_why") == w for n, _ in problems + notes)], count)
+
+
+def mark_moved(Atspi, nodes, shown):
+    """Mark `_moved` each of `nodes`, and its runs, that its program says is
+    elsewhere than it was read to be. No answer isn't one: that node held
+    still, as far as is known, and its program isn't asked again."""
+    origins, silent = {}, set()
+    for n in nodes:
+        bus = n._top.app and n._top.app.bus_name
+        if not n.bounds or bus in silent:
+            continue
+        now = place(Atspi, n, shown, origins)
+        if now and now != n.bounds:
+            for o in (n, *n.get("_runs", ())):
+                o["_moved"] = True
+        elif not now:
+            try:
+                if n._top.get_application().get_child_count() < 0:
+                    silent.add(bus)
+            except Exception:   # exited
+                silent.add(bus)
+
+
+def unseen_moved(n, k):
+    """Whether nothing was drawn of `n`'s `k` (its text, graphics or edge),
+    or too little to measure, and it has moved: it may be drawn elsewhere."""
+    return bool(n.get("_moved")) and n._drew.get(k) is False
+
+
+# Why what moved isn't measured.
+MOVED = ("It wasn't where it was read to be once it was pictured, so what's there in the picture "
+         "can't be told to be it; see docs/accessibility.md.")
+
+
+def who(n):
+    """What tells `n` in both looks; its path, in a run saved without."""
+    return n.get("_id", n.path)
+
+
+def both_looks(first, second, still):
+    """What contrast says of two looks, each its (problems, passes, notes,
+    behind), `second` None if there wasn't one; `still` has who() of
+    each node that held still in the first. Moving only ever changes an
+    answer of nothing drawn: a ratio measured is never made a note, nor a
+    failure a pass, as the second can be of what's drawn there instead.
+    Answers go by node, never by line, as text that moves can wrap anew:
+    - a node that held still: the first look's
+    - any other: what failed in the first, then the second's, if it
+      settled each of its lines
+    - if not, the first's, if it measured any, and what else the second
+      found failing; or the second's, and the first's of lines not in it
+    What neither look saw, and moved, is a note."""
+    def grouped(lists, leave=()):
+        out = {}
+        for i, those in enumerate(lists):
+            for n, what in those:
+                if who(n) not in leave:
+                    out.setdefault((who(n), what.split()[0]), []).append((i, n, what))
+        return out
+
+    def settled(i, n, k):
+        # What moved again can pass on what's drawn where it was.
+        return k in n._drew and (i == 0 and not unseen_moved(n, k)
+                                 or i == 1 and not n.get("_moved"))
+
+    lists = [], [], [], []
+    old, new = grouped(first), grouped(second or (), still)
+    for key in [*old, *(key for key in new if key not in old)]:
+        k, was, now = key[1], old.get(key, []), new.get(key, [])
+        fell = [a for a in was if a[0] == 0 and a[1]._drew.get(k)]
+        runs = {n.get("_run") for _, n, _ in fell}
+        more = [a for a in now if a[1].get("_run") not in runs]
+        if now and len(now) >= now[0][1].get("_lines", 1) and all(settled(*a[:2], k) for a in now):
+            got = fell + more
+        elif any(n._drew.get(k) for _, n, _ in was):
+            got = was + [a for a in more if a[0] == 0 and settled(*a[:2], k)]
+        else:
+            # A line that couldn't be placed wasn't one with nothing drawn.
+            told = {(n.get("_run"), what) for _, n, what in now}
+            runs = {n.get("_run") for _, n, _ in now}
+            got = now + [(i, n, what) for i, n, what in was if n.get("_run") not in runs
+                         or k not in n._drew and (n.get("_run"), what) not in told]
+        for i, n, what in got:
+            if unseen_moved(n, k):
+                # Not over why another of its answers is as it is.
+                if not any(n._drew.values()):
+                    n["_why"] = MOVED
+                i, what = 2, (f"{k} not measured, couldn't tell: it moved while it was looked at"
+                              + ", and was not looked at again" * (not second))
+            lists[i].append((n, what))
+    return lists
 
 
 class Noted(tuple):
@@ -3749,6 +3864,9 @@ MATCH, MATCH_ELSEWHERE = 0.98, 0.8
 # The most seconds contrast looks for text, in all: well inside the
 # watchdog's minute.
 SEARCH = 30
+
+# The seconds a look by contrast can take and still be followed by another.
+SLOW = 20
 
 # The GTK 4 releases from 4.14 that say where their widgets are: none yet.
 # Others count a stack's child's place twice, and say where a widget's
@@ -3939,6 +4057,10 @@ def alone(Atspi, window, node):
                    for _, n in nodes)
 
 
+# When the watchdog ends the process.
+ENDS = math.inf
+
+
 def watchdog(seconds, what, status=1):
     """End the process, with `status`, if `what` takes longer than
     `seconds`: libatspi can wait on a program that never answers, inside
@@ -3946,6 +4068,8 @@ def watchdog(seconds, what, status=1):
     def gone():
         sys.stderr.write(f"shotbox: {what} got no answer in {seconds:g}s\n")
         os._exit(status)
+    global ENDS
+    ENDS = time.monotonic() + seconds
     timer = threading.Timer(seconds, gone)
     timer.daemon = True
     timer.start()
@@ -4026,6 +4150,9 @@ def save_contrast(out, kept, unchecked):
             win = nodes[n._win]
             got = {k: n[k] for k in ("role", "name", "description", "states", "path", "bounds")}
             got["depth"] = n.path[len(win.path):].count("/")
+            # What tells it in a second look, which its path may not.
+            if "_id" in n:
+                got["id"] = n._id
             if win is n:
                 pid = pid_of(n._top)
                 got.update(**({"pid": pid} if pid is not None else {}), toolkit=n._toolkit,
@@ -4072,6 +4199,8 @@ def save_contrast(out, kept, unchecked):
                 (out / "fields.json").write_text(json.dumps(
                     {"version": 1, "reads": mine[1], "shapes": shapes[1]}))
         (out / "tree.json").write_text(json.dumps(tree))
+        if "second" in kept:
+            save_contrast(out / "second", kept["second"], unchecked)
         names = {"version": 1, "screen": png("picture.png", kept["first"]),
                  "samples": [{"file": png(f"sample-{i}.png", p), "x": x0, "y": y0}
                              for i, (p, x0, y0) in enumerate(kept["shots"], 1)],
@@ -4449,7 +4578,7 @@ def saved(path):
                 # What contrast --save adds.
                 and all(n.get(k, True) is True for k in ("filled", "switch", "large", "moved", "made_up"))
                 and n.get("showing", False) is False
-                and all(isinstance(n.get(k, ""), str) for k in ("contents", "shut_by", "toolkit"))
+                and all(isinstance(n.get(k, ""), str) for k in ("contents", "shut_by", "toolkit", "id"))
                 and isinstance(n.get("color", "#000000"), str)
                 and re.fullmatch(r"#[0-9a-f]{6}", n.get("color", "#000000"))
                 and all(n.get(k) is None or box(n[k]) for k in ("bounds", "window"))
@@ -4531,7 +4660,7 @@ def saved_contrast(d):
             continue
         got = Node({k: n[k] for k in ("role", "name", "description", "states", "path")},
                    bounds=n.get("bounds"), _showing=n.get("showing", True))
-        for k in ("contents", "filled", "switch", "shut_by", "large", "moved", "window"):
+        for k in ("contents", "filled", "switch", "shut_by", "large", "moved", "window", "id"):
             if k in n:
                 got["_" + k] = n[k]
         if "color" in n:
@@ -4557,6 +4686,7 @@ def saved_contrast(d):
         for r in n.get("_runs", ()):
             r["_win"], r["_window"] = n._win, n._window
     return {"dir": d, "nodes": nodes, "first": png(m["screen"]), **({"gtk4": g4} if g4 else {}),
+            **({"second": saved_contrast(d / "second")} if (d / "second").is_dir() else {}),
             "shots": [(png(s["file"]), s["x"], s["y"]) for s in m["samples"]],
             "hovers": {tuple(h["box"]): png(h["file"], tuple(h["box"][2:])) for h in m["hovers"]}}
 
