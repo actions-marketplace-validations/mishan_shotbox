@@ -367,6 +367,39 @@ def page(b):
     check(got == 2 and "5 findings: 5 couldn't tell" in text and "<p>stopped</p>" in text and "not tried there" in text, f"a run that's stopped has its page, which says so {got}")
 
 
+def looks(b):
+    """What a person is asked comes with a page that had its time, whatever else becomes of it."""
+    question = "Is it <nice>?"
+    file = b.write("late", late={"look": question, "step": [{"name": "Front", "before": [*OK, "before"], "go": "/", "within": 2}]})
+    late = lambda path, page: (200, page + "<p id=late></p><script>setTimeout(() => late.textContent = 'All here', 1000)</script>")
+    pictured, picture, sit = [], replay.picture, replay.sit
+
+    def pictures(browser, *rest):
+        pictured.append("All here" in browser.run("return document.body.innerText"))
+        return picture(browser, *rest)
+
+    def then_changed(*args):
+        sat = sit(*args)
+        file.write_text(file.read_text().replace("<nice>", "<good>"))
+        return sat
+
+    def now(name):
+        got, out = b.replay(file, b.new, "--out", b.tmp / name, build="new"), b.tmp / name
+        return got, json.loads((out / "results.json").read_text())["findings"][0]["on"][0], (out / "index.html").read_text()
+    with mock.patch.object(Shop, "spoil", staticmethod(late)), mock.patch.object(replay, "picture", pictures):
+        b.replay(file, b.old, "--prove")
+        got, on, text = now("whole")
+    check(got == 2 and pictured == [True, True] and question in on["why"], f"its picture is of the page after its last step's `within` {got} {pictured} {on}")
+    with mock.patch.object(replay, "sit", then_changed):
+        got, on, text = now("changed")
+    check(got == 2 and on["why"].startswith(replay.MEANWHILE) and on["now"]["tries"] == 1 and on["now"]["browser"] and "picture" in on["now"], f"changed after its try, it says so, and the try is as it was {got} {on}")
+    (b.tmp / "broken-before").touch()
+    got, on, text = now("broken")
+    (b.tmp / "broken-before").unlink()
+    asked = walk_test.html.escape("Is it <good>?")
+    check(got == 2 and "good" not in on["why"] and asked in text, f"the question is on the page though a step broke {got} {on}")
+
+
 def rule(b):
     """Every short row of tries, against the rule written a second time; and by how much chance can fool it."""
     signed = EARLY._replace(acted=True)
@@ -512,7 +545,7 @@ def glances(b):
              [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (WRONG, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}),
             *((f"a list that is redrawn {when} it's bought", list_ + button % f"u.innerHTML = '<li>...</li>'; setTimeout(() => u.innerHTML = '<li>Pear</li>', 800); setTimeout(() => out.textContent = 'Bought', {ms})" + "<p id=out></p>",
                [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (RIGHT, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}) for when, ms in (("before", 900), ("after", 0))),
-            ("a list that slides for longer than it's looked at", "<style>ul { position: relative; top: 0; transition: top 20s linear .8s }</style>" + list_ + button % "out.textContent = 'Bought'; u.style.top = '400px'" + "<p id=out></p>",
+            ("a list that slides for longer than it's looked at", "<style>ul { position: relative; top: 0; transition: top 20s steps(110) .8s }</style>" + list_ + button % "out.textContent = 'Bought'; u.style.top = '400px'" + "<p id=out></p>",
              [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (BROKE, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}),
             ("what should be still and goes later", list_ + button % "out.textContent = 'Bought'; setTimeout(() => u.remove(), 1200)" + "<p id=out></p>",
              [{**open_, "mark": "li"}, {**press, "still": "li", "see": "Bought"}], (BROKE, False), {key: SAMPLES["moved"][key] for key in ("right", "wrong")}),
@@ -975,7 +1008,7 @@ def told(b):
     check(got == 2 and "odd" in b.err and not b.said, f"whatever else goes wrong says nothing of the findings {got} {b.said}{b.err}")
 
 
-GROUPS = {f.__name__: f for f in (looks_and_proof, timelines, rule, refused, made_of, orders, how_many, glances, words, seen, acted, mended_or_not, proves, fixed_is_fixed, page, kept, proven_meanwhile, killed, told)} | {
+GROUPS = {f.__name__: f for f in (looks_and_proof, timelines, rule, refused, made_of, orders, how_many, glances, words, seen, acted, mended_or_not, proves, fixed_is_fixed, page, looks, kept, proven_meanwhile, killed, told)} | {
     f"broken_{name}_{n}": functools.partial(nothing_broken_is_fixed, name=name, n=n) for name, s in SAMPLES.items() for n, _ in enumerate(s["step"], 1)}
 SIDE_BY_SIDE = 6
 

@@ -85,8 +85,8 @@ checks = { shortened = ".name", console = ["favicon.ico"] }
 
 Where only a person can say, a replay has a `look`, the question, instead of
 `right` and `wrong`: `look = "Can the total be read beside the banner?"`. Its
-steps are taken once, for a picture on each version, and the answer is
-"couldn't tell".
+steps are taken once on each version, for a picture at the end of the last one's
+`within`, and the answer is "couldn't tell".
 
 A command that a step runs before or after it gets `--site` as `$SHOTBOX_SITE`,
 so that it can make what a try needs on the version that's being tried. With

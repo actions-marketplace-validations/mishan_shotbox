@@ -502,6 +502,7 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
 
     def stilled(still):
         end = time.monotonic() + within
+        time.sleep(0.2)     # since the last look: two at once would see it rest
         while not follow(still, True):
             if time.monotonic() > end:
                 raise Broken(f"{still} never came to rest in {within} s")
@@ -552,11 +553,11 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
             heard(browser, case.checks)
         was["shape"] = browser.run(SHAPE)
         taken(part, glance)
-        if case.look:
-            return ended(f"for a person to say: {case.look}")
         where, within = "after the last step", part.get("within", WITHIN)
         was["taken"] = True
         settle(glance, within, within if hold is None else hold)
+        if case.look:
+            return ended(f"for a person to say: {case.look}")
         if "moved" in asked:
             stilled(part["still"])
         # A step that only scrolls breaks if nothing moved.
@@ -839,13 +840,13 @@ def answers(a, kept, found, without, sat):
             before, by = proof_of(kept, case, target, made_of)
             (after, *_), tries = sat.get((case.id, target), (None,)), tries_of(a, kept, case, target, sat)
             if case.look:
-                got = (UNSURE, tries[-1].why()) if tries else None
+                got = (UNSURE, MEANWHILE if any(t.changed for t in tries) else tries[-1].why()) if tries else None
             else:
                 got = answer(by, tries, kept.seen(case, target, a.build))
             what, why = got or (UNSURE, NOT_TRIED)
             said.append({"target": target, "answer": what, "why": why + ("" if by else since(kept, case, target, made_of))} | {
                 when: {"build": kept.about(sitting)["build"], "began": kept.about(sitting)["began"], "browser": some[-1].browser, "tries": len(some), "showed": sum(t.saw() == WRONG for t in some), "picture": kept.picture(some)}
-                for when, sitting, some in (("before", before, by), ("now", after, tries)) if sitting})
+                for when, sitting in (("before", before), ("now", after)) if sitting for some in [kept.tries(sitting)]})
         whole.append({"answer": min((one["answer"] for one in said), key=WORST.index), "finding": case.told, "on": sorted(said, key=lambda one: WORST.index(one["answer"]))})
     whole += [{"answer": UNSURE, "finding": f, "on": [{"target": t, "answer": UNSURE, "why": "it has no steps"} for t in f["on"]]} for f in without]
     return sorted(whole, key=lambda one: WORST.index(one["answer"]))
@@ -887,7 +888,7 @@ def html(report):
 
     def section(n, one):
         f, replay_ = one["finding"], one["finding"].get("replay", {})
-        rows = [("Seen", f["seen"]), ("Expected", f["expected"]), ("Steps", "; ".join(f["steps"])),
+        rows = [("Seen", f["seen"]), ("Expected", f["expected"]), ("Steps", "; ".join(f["steps"])), *([("To judge", replay_["look"])] if "look" in replay_ else []),
                 *((name, in_words(each(replay_[key]))) for name, key in (("If right", "right"), ("If wrong", "wrong")) if key in replay_)]
         return f"""<section id="{escape(f.get('id', f'f{n}'))}">
 <h2>{escape(f["title"])} {mark(one["answer"])}</h2>
