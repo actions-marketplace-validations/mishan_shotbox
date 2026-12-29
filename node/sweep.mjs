@@ -24,7 +24,7 @@ import path from 'node:path';
 
 import { KINDS, checkIgnores, layout } from './layout.mjs';
 import { SPOTS, spots } from './spots.mjs';
-import { checkPages, each, load, settle, tabs, views as viewsOf, why } from './visit.mjs';
+import { checkPages, each, load, settle, tabs, views as viewsOf, whyNot } from './visit.mjs';
 
 const CROP = { margin: 12, width: 480, height: 320 };
 
@@ -311,7 +311,7 @@ export async function sweep (context, pages, {
             views.push(view);
             await visit(view, p).catch(async (e) =>
             {
-                note(faults, view, { id: `page ${p.url}`, kind: 'page', selector: 'html', name: '', box: null, detail: `${p.url}: ${why(e)}` });
+                note(faults, view, { id: `page ${p.url}`, kind: 'page', selector: 'html', name: '', box: null, detail: `${p.url}: ${await whyNot(e, open, p.context ?? context)}` });
                 await open.drop(p.context ?? context);
             });
         }

@@ -116,6 +116,25 @@ export const tabs = (textSizes, ready = async () => {}) =>
 
 export const why = (e) => stripVTControlCharacters(e.message).split('\n')[0];
 
+const wentTo = (came, asked) => `went to ${asked.host === came.host ? '' : came.origin}${came.pathname}${came.search}${came.hash}`;
+
+/* Why a page of `open', its tabs, couldn't be looked at. One that leaves
+   meanwhile breaks off whatever is being asked of it, which says not where to. */
+export const whyNot = async (e, open, context) =>
+{
+    if (!/Execution context was destroyed/.test(e.message))
+        return why(e);
+    const { page, asked } = await open.of(context), bare = (url) => url.href.replace(/#.*/, '');
+    /* Answered by the page it's at once that has come, which may leave too. */
+    for (let n = 0; n < 3; n++)
+    {
+        const at = await within(page.evaluate(() => location.href)).catch(() => null);
+        if (at && asked)
+            return bare(new URL(at)) === bare(asked) ? 'loaded again while it was looked at' : wentTo(new URL(at), asked);
+    }
+    return why(e);
+};
+
 const pixels = (size, textSize) => Math.round(size * textSize / 100);
 
 export const enlarge = async ({ chrome }, { textSize }) =>
@@ -156,6 +175,7 @@ export const load = async (tab, p, view, height, quiet = null, left = () => {}) 
     let first = answer?.request();
     while (first?.redirectedFrom())
         first = first.redirectedFrom();
+    const asked = tab.asked = new URL(first?.url() ?? page.url());
     if (answer && !answer.ok() && answer.status() !== 304)
         throw new Error(`answered ${answer.status()}`);
     await settle(page);
@@ -166,7 +186,7 @@ export const load = async (tab, p, view, height, quiet = null, left = () => {}) 
         && await within(page.evaluate(() => performance.getEntriesByType('navigation')[0]?.responseStatus)) === 304)
         throw new Error('answered 304');
     /* A sign-in page has none of the faults of the page asked for. */
-    const asked = new URL(first?.url() ?? page.url()), hash = /#.*/.exec(p.url)?.[0];
+    const hash = /#.*/.exec(p.url)?.[0];
     const arrived = () =>
     {
         const came = new URL(page.url());
@@ -174,7 +194,7 @@ export const load = async (tab, p, view, height, quiet = null, left = () => {}) 
         const other = [...asked.searchParams].some(([k]) => came.searchParams.has(k)
             && JSON.stringify(asked.searchParams.getAll(k)) !== JSON.stringify(came.searchParams.getAll(k)));
         if (asked.host !== came.host || asked.pathname !== came.pathname || other || hash && hash !== came.hash)
-            throw new Error(`went to ${asked.host === came.host ? '' : came.origin}${came.pathname}${came.search}${came.hash}`);
+            throw new Error(wentTo(came, asked));
     };
     arrived();
     await enlarged(tab, view);

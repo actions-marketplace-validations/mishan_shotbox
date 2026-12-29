@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 
-import { sealed, sweep } from '../node/index.mjs';
+import { sealed, shoot, sweep } from '../node/index.mjs';
 
 let chromium = null, why = false;
 const engines = [];
@@ -55,7 +55,7 @@ after(async () =>
 });
 
 /* `site' is each page's body by its name, or what to answer instead. */
-const over = async (site, options = {}, more = {}) =>
+const over = async (site, options = {}, more = {}, act = sweep) =>
 {
     const context = await browser.newContext({ baseURL: 'http://site.test' });
 
@@ -67,7 +67,7 @@ const over = async (site, options = {}, more = {}) =>
             return r.fulfill(typeof it === 'string' ? { contentType: 'text/html', body: `<!doctype html><html lang="en"><title>t</title>
                 <style>body { margin: 20px; font: 16px/1.4 sans-serif; color: #222; background: #fff }</style>${it}` } : it);
         });
-        return await sweep(context, Object.keys(site).map((name) => ({ name, url: `/${name}`, ...more[name] })), options);
+        return await act(context, Object.keys(site).map((name) => ({ name, url: `/${name}`, ...more[name] })), options);
     }
     finally
     {
@@ -266,6 +266,29 @@ test('sweep: a page that can\'t be looked at is always new', { skip: why }, asyn
     const { fresh } = await run({});
     assert.deepEqual(fresh.map((f) => [f.kind, f.pages[0], f.detail]),
         [['page', 'gone', '/gone: answered 500'], ['page', 'moved', '/moved: went to /fine'], ['page', 'shut', '/shut: no menu']]);
+});
+
+/* A page that leaves, by `how', while the first thing after `open' is asked of it. */
+const leaves = (how) => ({ open: async (page) =>
+{
+    const { evaluate } = page;
+    page.evaluate = () =>
+    {
+        page.evaluate = evaluate;
+        return Promise.all([page.evaluate(() => new Promise(() => {})), page.evaluate(how)]);
+    };
+} });
+const LEAVING = { gone: leaves(() => { location = '/fine?a=1#b'; }), far: leaves(() => { location = 'http://login.test/fine'; }), again: leaves(() => { location.reload(); }) };
+const LEFT = { gone: 'went to /fine?a=1#b', far: 'went to http://login.test/fine', again: 'loaded again while it was looked at' };
+
+test('sweep, shoot: a page that leaves while it\'s looked at is told by where it went', { skip: why }, async () =>
+{
+    const site = { gone: '<p>Here</p>', far: '<p>Here</p>', again: '<p>Here</p>', fine: '<p>Fine</p>' };
+    const { faults } = await over(site, { widths: [400] }, LEAVING);
+    assert.deepEqual(faults.map((f) => f.detail), Object.entries(LEFT).map(([name, went]) => `/${name}: ${went}`));
+
+    const { views } = await over(site, { widths: [400], out: path.join(dir, 'left') }, LEAVING, shoot);
+    assert.deepEqual(views.map((v) => [v.page, v.failed]), [...Object.entries(LEFT), ['fine', null]]);
 });
 
 test('sweep: a page answered 304 is no fault if the browser has it already, and one if not', { skip: why }, async (t) =>

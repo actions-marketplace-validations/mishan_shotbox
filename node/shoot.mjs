@@ -25,7 +25,7 @@ import { network, sum } from './doubts.mjs';
 import { SEED } from './frames.mjs';
 import { eyes } from './look-page.mjs';
 import { CHECKS, doubtsOf, LOOKS } from './verdict.mjs';
-import { checkPages, enlarge, enlarged, fresh, load, sizeIs, tabs, views as viewsOf, why, within } from './visit.mjs';
+import { checkPages, enlarge, enlarged, fresh, load, sizeIs, tabs, views as viewsOf, whyNot, within } from './visit.mjs';
 
 /* A WebP's side is 16,383 at most. */
 const TALLEST = 16000;
@@ -489,7 +489,7 @@ export async function shoot (context, pages, {
             views.push(view);
             await visit(view, p).catch(async (e) =>
             {
-                view.failed = why(e).replace(/^page\.goto: /, '').replace(/ at https?:\S+$/, '') || 'failed';
+                view.failed = (await whyNot(e, open, p.context ?? context)).replace(/^page\.goto: /, '').replace(/ at https?:\S+$/, '') || 'failed';
                 await open.drop(p.context ?? context);
             });
         }
