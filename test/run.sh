@@ -24,12 +24,34 @@ if [ -n "${SHOTBOX_LINES-}" ]; then
   echo "$l" | grep -qx '[0-9][0-9]*-[0-9][0-9]*' && [ "${l%-*}" -le "${l#*-}" ] \
     || { echo "SHOTBOX_LINES is FROM-TO, not $l" >&2; exit 2; }
   # A range with no test in it would pass, as one mistyped would: a test
-  # is an ok or fail, or a browser() run, past the setup that defines them.
+  # is an ok or fail, or a browser() or suite() run, past the setup that defines them.
   awk -v a="${l%-*}" -v b="${l#*-}" '/^#: part / { parted = 1 }
-    parted && NR >= a + 0 && NR <= b + 0 && /(^|[ ;&|{(])(ok|fail|browser) [a-z"]/ { t = 1 }
+    parted && NR >= a + 0 && NR <= b + 0 && /(^|[ ;&|{(])(ok|fail|browser|suite) [a-z"]/ { t = 1 }
     END { exit !t }' "$0" || { echo "SHOTBOX_LINES: no test in lines $l" >&2; exit 2; }
   exec sh -c "$(awk -v a="${l%-*}" -v b="${l#*-}" '/^#: part / { parted = 1 }
     /^#: end$/ { ended = 1 } !parted || ended || NR >= a + 0 && NR <= b + 0' "$0")" "$0"
+fi
+# SHOTBOX_LANES=1 runs each part, those in a browser first, in three lanes at
+# once, then those that time what's on the screen, each alone. Two walks in
+# Chrome at once lose what's typed, so targets and walk share a lane.
+if [ -n "${SHOTBOX_LANES-}" ]; then
+  unset SHOTBOX_LANES
+  logs=$(mktemp -d)
+  trap 'rm -rf "$logs"' EXIT
+  lane() {
+    for p; do
+      # A shell's background job, and what it starts, is deaf to SIGINT.
+      SHOTBOX_PART=$p env --default-signal=INT,QUIT sh "$0" > "$logs/$p" 2>&1 || : > "$logs/$p.failed"
+      echo "== $p"; cat "$logs/$p"
+    done
+  }
+  lane targets walk & lane taps browser & lane before-after before-after-pages mutate &
+  wait
+  lane core input a11y a11y-2 record
+  failed=$(cd "$logs" && ls | sed -n 's/\.failed$//p' | tr '\n' ' ')
+  echo
+  [ -z "$failed" ] && echo "all parts passed" || { echo "failed: $failed"; exit 1; }
+  exit
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 sb=$here/../bin/shotbox
@@ -46,6 +68,13 @@ keep() {
     { cp -R "$tmp"/. "$kept" 2>/dev/null || :; printf '%s\n' "$1" > "$kept/FAILED"; }) || :
 }
 fail() { echo "FAIL  $1"; fails=$((fails + 1)); keep "$1"; }
+# A Python test file, NAME, with what it's to be given: it counts its own.
+suite() {
+  set +e; python3 "$here/$1.py" ${2-} > "$tmp/$1.log" 2>&1; st=$?; set -e
+  cat "$tmp/$1.log"
+  fails=$((fails + $(grep -c '^FAIL' "$tmp/$1.log" || true)))
+  [ $st = 0 ] || grep -q "^FAIL" "$tmp/$1.log" || fail "$1.py: status $st"
+}
 esc=$(printf '\033')
 audio() { command -v pipewire >/dev/null && command -v wireplumber >/dev/null && command -v pactl >/dev/null; }
 atspi() { python3 -c 'import gi; gi.require_version("Adw", "1"); gi.require_version("Atspi", "2.0")' 2>/dev/null \
@@ -75,6 +104,12 @@ browser() {
 }
 
 #: part core
+# A part that CI or SHOTBOX_LANES doesn't name is one that never runs there.
+parts=$(sed -n 's/^#: part //p' "$0" | sort -u | tr '\n' ' ')
+lanes=$(grep -oE '\blane [a-z][a-z0-9 -]*' "$0" | sed 's/^lane //' | tr ' ' '\n' | sed '/^$/d' | sort | tr '\n' ' ')
+ci=$(sed -n 's/^ *part: \[\(.*\)\]$/\1/p' "$here/../.github/workflows/ci.yml" | tr -d ' ' | tr ',' '\n' | sort | tr '\n' ' ')
+[ "$parts" = "$lanes" ] && [ "$parts" = "$ci" ] && ok "each part is run by CI and by SHOTBOX_LANES" \
+  || fail "parts: $parts; lanes: $lanes; CI: $ci"
 # One version: the Python package's, the Node package's and its lockfile's,
 # the MCP registry's entry, and the changelog's newest release.
 root=$here/..
@@ -300,12 +335,6 @@ set +e; python3 "$here/usage_test.py" > "$tmp/usage.log" 2>&1; st=$?; set -e
 cat "$tmp/usage.log"
 fails=$((fails + $(grep -c '^FAIL' "$tmp/usage.log" || true)))
 [ $st = 0 ] || grep -q "^FAIL" "$tmp/usage.log" || fail "usage_test.py: status $st"
-for t in targets_test browser_target_test walk_test findings_test android_target_test; do
-  set +e; python3 "$here/$t.py" > "$tmp/$t.log" 2>&1; st=$?; set -e
-  cat "$tmp/$t.log"
-  fails=$((fails + $(grep -c '^FAIL' "$tmp/$t.log" || true)))
-  [ $st = 0 ] || grep -q "^FAIL" "$tmp/$t.log" || fail "$t.py: status $st"
-done
 scratch=$("$sb" run -- sh -c 'echo $SHOTBOX_SCRATCH')
 [ ! -e "$scratch" ] && ok "the scratch dir is removed" || fail "left $scratch behind"
 set +e; "$sb" run -- sh -c 'exit 7'; st=$?; set -e
@@ -3735,6 +3764,16 @@ else
   echo "skip  the declarations: no TypeScript (npm install)"
 fi
 
+#: part targets
+suite targets_test
+suite browser_target_test
+suite findings_test
+suite android_target_test
+suite walk_test "quick chrome"
+
+#: part walk
+suite walk_test "fails pages"
+
 #: part mutate
 browser mutate "mutated, in a browser"
 
@@ -3744,6 +3783,10 @@ browser before-after "before and after, in a browser"
 #: part before-after-pages
 browser before-after-pages "before and after, page by page, in a browser"
 
+#: part taps
+browser sweep "sweep, in a browser"
+browser taps "taps, in a browser"
+
 #: part browser
 browser browser "browser helpers"
 browser flows "flow files, checked"
@@ -3751,8 +3794,6 @@ browser flows-layout "flow drawings, laid out"
 browser flows-page "flow documents, in a browser"
 browser layout "layout, in a browser"
 browser spots "spots, in a browser"
-browser sweep "sweep, in a browser"
-browser taps "taps, in a browser"
 # wait idle and a browser: Chromium answers, but its page can't be asked,
 # and that's said: by its document with --a11y, by its child processes
 # without, or when it keeps off the bus. Here, where Playwright's Chromium

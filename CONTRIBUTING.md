@@ -5,8 +5,9 @@
 `test/run.sh` checks the session, the terminal, the pictures, the Python
 API (`test/api.py`, which needs GTK 3's PyGObject) and the Node helpers, and
 takes about 25 minutes; `SHOTBOX_PART=a11y test/run.sh` runs one of its
-parts (`core`, `input`, `a11y`, `a11y-2`, `record`, `browser`, `before-after`,
-`before-after-pages`, `mutate`), as CI does, each on its own runner, and `SHOTBOX_LINES=FROM-TO test/run.sh`
+parts (`core`, `input`, `a11y`, `a11y-2`, `record`, `targets`, `walk`, `taps`,
+`browser`, `before-after`, `before-after-pages`, `mutate`), as CI does, each on its own
+runner, `SHOTBOX_LANES=1 test/run.sh` runs all of them, some at once, and `SHOTBOX_LINES=FROM-TO test/run.sh`
 runs only those lines of it, after the setup before its first part:
 one test, to watch it fail. A test that needs its part's own setup, or
 files an earlier test made, needs those lines in the range too. The helpers that need a browser use Playwright's
