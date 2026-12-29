@@ -879,14 +879,16 @@ measured, though the first picture caught it blinked off. A control or
 image is judged the same way (`graphics changing: …`). Blinked off,
 text is the color of its background, 1:1, but only while its node is
 where it was: text that's moved, scrolling by, isn't blank where it
-was first seen. Where nothing was drawn (text not seen or too small to
-measure, or an edge of 1.00:1) and the node has moved since it was read,
+was first seen. Where anything measured or not drawn (text not seen or
+too small to measure, or an edge of 1.00:1) has moved since it was read,
 the whole window is looked at once more. What held still in the first
 look keeps what was said of it; what moved, or is new, is judged by the
-second, but a failure the first measured stands. What the second
-couldn't settle, as it moved again, has gone or is partly out of view,
-keeps any ratio the first measured, and if
-neither look saw it drawn it's a note,
+second once it holds still, so a node measured on a neighbor's pixels
+in the first look gets its own contrast. What the second couldn't
+settle, as it moved again, has gone or is partly out of view, keeps any
+ratio the first measured (and any failure the second measured); what
+the first didn't see drawn isn't passed on a second look that moved
+again, and is a note,
 `PATH: text not measured, couldn't tell: it moved while it was looked
 at`. After a look of 20 s or more there isn't another, and the note says
 so. A program that doesn't answer where a node is now says nothing of

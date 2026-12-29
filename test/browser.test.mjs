@@ -790,9 +790,8 @@ const LOOKS = [
 ];
 /* In a page: a text wraps anew, one is replaced by one like it, a sliver of one is
    left where it was, and a list steps by a row, a failing one where a black one was.
-   Of what's replaced, Chromium says it's nowhere, and Firefox nothing. The row over
-   the failing one is pictured as that is, and a failure stands. */
-const PAGE_MOVES = 'defwxsm', PAGE_REPLACED = { again: /^(fails|fails,moved)$/, upper: 'fails' };
+   Of what's replaced, Chromium says it's nowhere, and Firefox nothing. */
+const PAGE_MOVES = 'defwxsm', PAGE_REPLACED = { again: /^(fails|fails,moved)$/ };
 const PAGE_IS = { wrap: 'fails', again: 'fails', sliver: 'passes', upper: 'passes', lower: 'fails', last: 'passes' };
 const GTK3 = `
 import gi, os

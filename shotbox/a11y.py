@@ -2248,9 +2248,9 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
     measured, is a note. With `keep`, a dict, what it measured is put in
     it, for save_contrast(); with `kept`, saved_contrast()'s, that's
     measured, with nothing read live: GTK 4's from what its search read and
-    drew live, and notes where the run was saved without it. Where nothing
-    was drawn and the node has moved, all of it is looked at once more,
-    `again`, and what moved is judged by both looks (both_looks())."""
+    drew live, and notes where the run was saved without it. Where
+    anything measured or not drawn has moved, all of it is looked at once
+    more, `again`, and what moved is judged by both looks (both_looks())."""
     skip = ignored(ignore, web=filed if kept else True)
     # What GTK 4's search read and drew live, from a run saved with it.
     g4 = kept.get("gtk4") if kept else None
@@ -3704,7 +3704,7 @@ def contrast(window=None, text=4.5, graphics=3.0, edges=None, timeout=10, ignore
             else:
                 problems.append((n, f"edge {colors}"))
     lists = problems, passes, notes, behind
-    if not again and any(unseen_moved(n, what.split()[0]) and not skip(n, what)
+    if not again and any(n.get("_moved") and what.split()[0] in n._drew and not skip(n, what)
                          for those in lists for n, what in those):
         second, after, took = None, {}, 0 if kept else time.monotonic() - began
         if "second" in kept if kept else (
@@ -3789,16 +3789,14 @@ def who(n):
 def both_looks(first, second, still):
     """What contrast says of two looks, each its (problems, passes, notes,
     behind), `second` None if there wasn't one; `still` has who() of
-    each node that held still in the first. Moving only ever changes an
-    answer of nothing drawn: a ratio measured is never made a note, nor a
-    failure a pass, as the second can be of what's drawn there instead.
-    Answers go by node, never by line, as text that moves can wrap anew:
-    - a node that held still: the first look's
-    - any other: what failed in the first, then the second's, if it
-      settled each of its lines
-    - if not, the first's, if it measured any, and what else the second
-      found failing; or the second's, and the first's of lines not in it
-    What neither look saw, and moved, is a note."""
+    each node that held still in the first. Answers go by node, never by
+    line, as text that moves can wrap anew:
+    - a node that held still in the first look: the first look's
+    - any other that held still in the second: the second's
+    - if the second didn't settle it, what failed in either look, or if
+      the first measured a ratio, that; a pass in the second alone isn't
+      taken while moving, as it can be on a neighbor's pixels
+    What neither look saw drawn, and moved, is a note."""
     def grouped(lists, leave=()):
         out = {}
         for i, those in enumerate(lists):
@@ -3807,27 +3805,39 @@ def both_looks(first, second, still):
                     out.setdefault((who(n), what.split()[0]), []).append((i, n, what))
         return out
 
-    def settled(i, n, k):
-        # What moved again can pass on what's drawn where it was.
-        return k in n._drew and (i == 0 and not unseen_moved(n, k)
-                                 or i == 1 and not n.get("_moved"))
+    def failed(i, n, k):
+        return i == 0 and bool(n._drew.get(k))
 
     lists = [], [], [], []
     old, new = grouped(first), grouped(second or (), still)
+    noted = []
     for key in [*old, *(key for key in new if key not in old)]:
         k, was, now = key[1], old.get(key, []), new.get(key, [])
-        fell = [a for a in was if a[0] == 0 and a[1]._drew.get(k)]
+        drew_was = any(n._drew.get(k) for _, n, _ in was)
+        fell = [a for a in was if failed(*a[:2], k)]
         # Two lines can have the same words: each of `fell` answers for one.
         left, more = collections.Counter(n.get("_run") for _, n, _ in fell), []
         for a in now:
-            run = a[1].get("_run")
-            left[run] -= 1
-            if left[run] < 0:
-                more.append(a)
-        if now and len(now) >= now[0][1].get("_lines", 1) and all(settled(*a[:2], k) for a in now):
+            if failed(*a[:2], k):
+                run = a[1].get("_run")
+                left[run] -= 1
+                if left[run] < 0:
+                    more.append(a)
+        if now and len(now) >= now[0][1].get("_lines", 1) and all(
+                k in n._drew and not n.get("_moved") for _, n, _ in now):
+            got = now
+        elif now and len(now) >= now[0][1].get("_lines", 1) and all(failed(*a[:2], k) for a in now):
             got = fell + more
-        elif any(n._drew.get(k) for _, n, _ in was):
-            got = was + [a for a in more if a[0] == 0 and settled(*a[:2], k)]
+        elif drew_was:
+            # Don't also say a line passed when the second look found it failing.
+            drop, kept = collections.Counter(n.get("_run") for _, n, _ in more), []
+            for a in was:
+                run = a[1].get("_run")
+                if a[0] != 0 and drop[run] > 0:
+                    drop[run] -= 1
+                else:
+                    kept.append(a)
+            got = kept + more
         else:
             # A line that couldn't be placed wasn't one with nothing drawn.
             told = {(n.get("_run"), what) for _, n, what in now}
@@ -3835,13 +3845,19 @@ def both_looks(first, second, still):
             got = now + [(i, n, what) for i, n, what in was if n.get("_run") not in runs
                          or k not in n._drew and (n.get("_run"), what) not in told]
         for i, n, what in got:
-            if unseen_moved(n, k):
-                # Not over why another of its answers is as it is.
-                if not any(n._drew.values()):
-                    n["_why"] = MOVED
+            if unseen_moved(n, k) or (not drew_was and n.get("_moved") and k in n._drew and i != 0):
+                n._drew[k] = False
+                if (n.pop("range", None) is not None
+                        and n.get("_why", "").startswith("Its contrast changed")):
+                    n.pop("_why", None)
+                noted.append(n)
                 i, what = 2, (f"{k} not measured, couldn't tell: it moved while it was looked at"
                               + ", and was not looked at again" * (not second))
             lists[i].append((n, what))
+    for n in noted:
+        # Not over why another of its answers is as it is.
+        if not any(n._drew.values()):
+            n["_why"] = MOVED
     return lists
 
 
