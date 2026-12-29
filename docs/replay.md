@@ -128,7 +128,7 @@ one good way to put a thing right.
 
 Words and what a selector finds are there if a person could see them, though
 they may have to scroll: not if they're hidden, wholly transparent, off the
-page, or cut off by a box they're in. A word that's cut off in part counts, as
+page, or cut off by a box they're in. A word counts if half of it is in sight, as
 do words of the color behind them, under something else, or cut off by
 `clip-path`. Those in a frame or a closed shadow root don't, nor do what's typed
 in a field, an `<input>`'s own label, or what CSS adds as `content`.

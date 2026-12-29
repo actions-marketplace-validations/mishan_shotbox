@@ -536,7 +536,7 @@ def words(b):
     page = """<title>x</title><style>body.away { display: none }</style><body%s><h2>Step 1</h2><p>Charge <b>your</b> card</p><table><tr><td>2<td>items</table>
         <p style='display:flex;gap:4px'><span>7</span> <span>pears</span></p><p style='display:flex;gap:90px'><b>8</b><b>plums</b></p><p style='display:flex'><b>9</b><b>5 figs</b></p>
         <ul style='display:flex'><li><a style='display:block;padding:9px'>6 limes</a></li><li><a style='display:block;padding:9px'>Total</a></li></ul>
-        <p>You have <span style='display:inline-flex'>3</span> dates</p><p style='display:flex;flex-direction:row-reverse;justify-content:flex-end;gap:4px'><b>paid</b><b>Not</b></p><details><summary>Help</summary>Folded</details><p style='width:9ch;overflow:hidden;white-space:nowrap;font-family:monospace'>Order nr Failed</p>
+        <p>You have <span style='display:inline-flex'>3</span> dates</p><p style='display:flex;flex-direction:row-reverse;justify-content:flex-end;gap:4px'><b>paid</b><b>Not</b></p><details><summary>Help</summary>Folded</details><p style='width:11ch;overflow:hidden;white-space:nowrap;font-family:monospace'>Order nr Failed</p>
         <p style='display:none'>Hidden</p><script>const x = 'In a script'</script>"""
     for body, there in (("", True), (" class=away", False), (" style='display:contents'", True)):
         with lent(b) as got, walk.guarded({}) as guard:
