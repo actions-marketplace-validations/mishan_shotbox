@@ -238,11 +238,12 @@ finding says so.
 ## Sweep
 
 ```js
-const { fresh, text } = await sweep(context, [
+const pages = [
     { name: 'home', url: '/' },
     { name: 'menu', url: '/', open: (page) => page.click('#menu') },
     { name: 'sign-in', url: '/login', context: guest },
-], {
+];
+const { fresh, text } = await sweep(context, pages, {
     widths: [320, 390, 768, 1280], themes: ['light', 'dark'], textSizes: [100, 200],
     groups: { "a row's photo": '.row img' },
     out: 'sweep', known: 'layout-known.json', save: process.argv.includes('--save'),
