@@ -359,8 +359,10 @@ for case, kw, said in [
           f"contrast --from: {case}, said ({st}, {err!r})")
 
 # What moved, in one look or two: each way a text or an edge can be drawn in
-# each, moved after or not, or gone from the second. Moving can only change an
-# answer of nothing drawn: a ratio is never made a note, nor a failure a pass.
+# each, moved after or not, or gone from the second. What held still in the
+# first look keeps that; what moved is judged by the second once it holds still;
+# if the second didn't settle it, any failure or first-look ratio stands, and a
+# pass in the second alone while moving isn't taken.
 SHADES = {"dark": BLACK, "faint": (0x99,) * 3}
 VERDICT = {"dark": "passes", "faint": "fails", "none": "fails", "small": "too small"}
 
@@ -398,11 +400,10 @@ for what, ways, args in [("text", ["dark", "faint", "none", "small"], ["--passes
             said = ["passes" if " passes " in line else "too small" if " too small " in line else
                     "moved" if "it moved while" in line else "fails"
                     for line in out if line.startswith(f"frame/{what}[{i}]: ")]
-            # What moved again can pass on what's drawn where it was.
-            settled = b in [("faint", True), *((way, False) for way in ("dark", "faint", "none"))]
-            want = (VERDICT[a[0]] if not a[1] or a[0] == "faint" else VERDICT[b[0]] if settled else
-                    VERDICT[a[0]] if a[0] in SHADES else
-                    {("dark", True): "passes", ("small", False): "too small"}.get(b, "moved"))
+            want = (VERDICT[a[0]] if not a[1] or (a[0], b) == ("faint", ("small", False)) else
+                    VERDICT[b[0]] if b and not b[1] else
+                    "fails" if "faint" in (a[0], b and b[0]) else
+                    VERDICT[a[0]] if a[0] in SHADES else "moved")
             if said != [want]:
                 wrong.append((a, b, said, want))
         check(not wrong and len(cells) > 10,
@@ -428,35 +429,93 @@ unseen = wraps([("one", None), ("two", None)], moved=True)
 unplaced = wraps([("one", None), ("two", None)], moved=True)
 unplaced[0][2]["runs"][0]["bounds"] = None
 for case, first, second, want in [
-    ("what failed in the first look, and each line of the second, once it held still", first,
+    ("each line of the second, once it held still", first,
      wraps([("one", SHADES["faint"]), ("two", BLACK), ("three", SHADES["faint"])]),
-     ["one two: text 2.84", "one: text 2.84", "three: text 2.84", "two: text passes"]),
+     ["one: text 2.84", "three: text 2.84", "two: text passes"]),
     ("a line with no place in the first look, seen in neither", unplaced,
      wraps([("one", None), ("two", None)], moved=True),
      ["one: text not measured", "one: text not measured", "two: text not measured"]),
     ("what failed in the first look and what fails in the second, if that isn't settled", first,
      wraps([("one", SHADES["faint"]), ("two", None), ("three", BLACK)], moved=True),
      ["one two: text 2.84", "one: text 2.84", "three: text not measured"]),
-    ("what failed in the first look, if it only fades in the second", first,
+    ("what only fades once it holds still in the second look", first,
      (*wraps([("one two", SHADES["faint"]), ("three", BLACK)]),
       wraps([("one two", BLACK), ("three", BLACK)])[1]),
-     ["one two: text 2.84", "three: text not measured"]),
+     ["one two: text changing", "three: text passes"]),
     ("what failed in the first look, if it's out of view in the second", first,
      wraps([("one two", SHADES["faint"]), ("three", BLACK)], clip=35),
      ["one two: text 2.84", "three: text not measured"]),
-    ("lines of the same words, one failing in the first look and both in the second",
+    ("lines of the same words, one failing in the first look and both in the second, moving again",
      wraps([("same", SHADES["faint"]), ("same", None)], moved=True),
-     wraps([("same", SHADES["faint"]), ("same", (0xbb,) * 3)]),
+     wraps([("same", SHADES["faint"]), ("same", (0xbb,) * 3)], moved=True),
      ["same: text 1.91", "same: text 2.84"]),
+    ("lines that passed moving in the first look, one failing moving in the second",
+     wraps([("one", BLACK), ("two", BLACK)], moved=True),
+     wraps([("one", SHADES["faint"]), ("two", BLACK)], moved=True),
+     ["one: text 2.84", "two: text passes"]),
     ("what wasn't seen in the first look, nor in view in the second", unseen,
      wraps([("one", BLACK), ("two", BLACK)], clip=35),
      ["one: text not measured", "two: text passes"]),
 ]:
     st, out, err = contrast(*first, "--passes", second=second)
-    got = sorted(re.sub(r'.*?: (text (?:passes|not \w+|[\d.]{4})).*<- .*?"(.*)"$', r"\2: \1", line)
+    got = sorted(re.sub(r'.*?: (text (?:passes|changing|not \w+|[\d.]{4})).*<- .*?"(.*)"$', r"\2: \1", line)
                  for line in out)
     check((st, got) == (int(first is unplaced or any("2.84" in line for line in want)), want),
           f"contrast --from: text wrapped anew, {case} ({st}, {out}, {err!r})")
+
+# A list that steps by a row past the window: nothing is unseen in the first
+# look, yet the second look still runs, catching a faint row that passed on its
+# dark neighbor and clearing a dark row that failed on its faint neighbor.
+ROW1, ROW2, ROW3 = [10, 10, 60, 20], [10, 40, 60, 20], [10, 70, 60, 20]
+st, out, err = contrast(
+    [W, node("frame/label[0]", "label", "Upper", bounds=ROW1, id=":1.7/1", moved=True),
+     node("frame/label[1]", "label", "Lower", bounds=ROW2, id=":1.7/2", moved=True),
+     node("frame/label[2]", "label", "Last", bounds=ROW3, id=":1.7/3", moved=True)],
+    Pic().text(ROW1, SHADES["faint"]).text(ROW2, BLACK).text(ROW3, BLACK), "--passes",
+    second=([W, node("frame/label[0]", "label", "Upper", bounds=ROW1, id=":1.7/1"),
+             node("frame/label[1]", "label", "Lower", bounds=ROW2, id=":1.7/2"),
+             node("frame/label[2]", "label", "Last", bounds=ROW3, id=":1.7/3")],
+            Pic().text(ROW1, BLACK).text(ROW2, SHADES["faint"]).text(ROW3, BLACK)))
+check(st == 1 and sorted(line.split(",")[0] for line in out) == [
+    "frame/label[0]: text passes at 21.00:1",
+    "frame/label[1]: text 2.84:1",
+    "frame/label[2]: text passes at 21.00:1",
+], f"contrast --from: list stepped by a row with nothing unseen ({st}, {out}, {err!r})")
+
+# A dark row that failed on a faint neighbor while every other row also failed,
+# with nothing unseen or passing in the first look, passes once it holds still.
+st, out, err = contrast(
+    [W, node("frame/label[0]", "label", "Upper", bounds=ROW1, id=":1.7/1", moved=True),
+     node("frame/label[1]", "label", "Lower", bounds=ROW2, id=":1.7/2", moved=True)],
+    Pic().text(ROW1, SHADES["faint"]).text(ROW2, SHADES["faint"]), "--passes",
+    second=([W, node("frame/label[0]", "label", "Upper", bounds=ROW1, id=":1.7/1"),
+             node("frame/label[1]", "label", "Lower", bounds=ROW2, id=":1.7/2")],
+            Pic().text(ROW1, BLACK).text(ROW2, SHADES["faint"])))
+check(st == 1 and sorted(line.split(",")[0] for line in out) == [
+    "frame/label[0]: text passes at 21.00:1",
+    "frame/label[1]: text 2.84:1",
+], f"contrast --from: moved failure cleared once it holds still ({st}, {out}, {err!r})")
+
+# Text not seen in the first look that moves again and passes (or appears to
+# blink) in the second isn't counted as measured, and exits 2 when alone.
+for case, sec in [
+    ("passes moving again", ([W, label(moved=True, id=":1.7/1")], DARK)),
+    ("changes moving again", ([W, label(moved=True, id=":1.7/1")], FAINT, DARK)),
+]:
+    st, out, err = contrast([W, label(moved=True, id=":1.7/1")], Pic(), "--passes", "--json", second=sec)
+    said = json.loads(out[0])
+    check(st == 2 and not said.get("passes") and not said["problems"]
+          and len(said["notes"]) == 1 and "it moved while" in said["notes"][0]["note"]
+          and "wasn't where it was read" in said["notes"][0].get("why", "")
+          and "range" not in said["notes"][0],
+          f"contrast --from --json: unseen in first look then {case} ({st}, {out}, {err!r})")
+
+# An edge that's a note for having moved leaves the text's own answer whole.
+st, out, err = contrast([W, node("frame/button[0]", "button", "Hi", bounds=[10, 10, 60, 20], id=":1.7/1", moved=True)],
+                        FAINT, "--json", "--edges", "3", samples=[(DARK, 0, 0)])
+said = [n for n in json.loads(out[0])["notes"] if n["note"].startswith("text changing")]
+check(len(said) == 1 and "range" in said[0] and said[0].get("why", "").startswith("Its contrast changed"),
+      f"contrast --from --json: a changing text whose edge wasn't seen and moved ({st}, {out}, {err!r})")
 
 # What moved, by more than its first picture.
 moved = label(moved=True, id=":1.7/1")
