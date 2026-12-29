@@ -238,11 +238,12 @@ finding says so.
 ## Sweep
 
 ```js
-const { fresh, text } = await sweep(context, [
+const pages = [
     { name: 'home', url: '/' },
     { name: 'menu', url: '/', open: (page) => page.click('#menu') },
     { name: 'sign-in', url: '/login', context: guest },
-], {
+];
+const { fresh, text } = await sweep(context, pages, {
     widths: [320, 390, 768, 1280], themes: ['light', 'dark'], textSizes: [100, 200],
     groups: { "a row's photo": '.row img' },
     out: 'sweep', known: 'layout-known.json', save: process.argv.includes('--save'),
@@ -262,6 +263,24 @@ in percent, which text in `rem` follows and text in `px` doesn't; it needs
 Chromium. `touch`, `kinds` and `ignore` are `layout`'s, and a page can have
 an `ignore` of its own; an ignore is a fault only where it ignored nothing
 on any page, and a page's own, nothing on that page.
+
+**Zoomed in** (WCAG 1.4.10, and 1.4.4). A window of 1280 by 1024 px at 400%
+is a page of 320 by 256, and at 200%, 640 by 512. Sweep those by themselves,
+with the `height` too: at the 900 px it is otherwise, a cookie banner or a
+fixed bar has room that it hasn't when zoomed in.
+
+```js
+for (const [width, height] of [[320, 256], [640, 512]]) {
+    const { fresh, text } = await sweep(context, pages, {
+        widths: [width], height, out: `zoom-${width}`, known: `zoom-${width}.json`, save: process.argv.includes('--save'),
+    });
+    console.log(text);
+    if (fresh.length)
+        process.exitCode = 1;
+}
+```
+
+It doesn't notice a control that's hidden at that size with nothing to open it.
 
 **The same thing on each page.** `groups` names CSS selectors whose size,
 height, text size and gap to what comes next should be the same on every

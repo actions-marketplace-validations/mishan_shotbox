@@ -5,11 +5,12 @@ blocked): test/contrast_test.py SHOTBOX."""
 
 import base64
 import json
+import re
 import subprocess
 import sys
 
 import contrast_fixture
-from contrast_fixture import BLACK, Pic, check, contrast, node, sb, tmp, window
+from contrast_fixture import BLACK, WHITE, Pic, check, contrast, node, sb, tmp, window
 
 
 W = window()
@@ -356,6 +357,131 @@ for case, kw, said in [
     st, out, err = contrast([W, label()], FAINT, **kw)
     check(st == 2 and not out and said in err and "Traceback" not in err,
           f"contrast --from: {case}, said ({st}, {err!r})")
+
+# What moved, in one look or two: each way a text or an edge can be drawn in
+# each, moved after or not, or gone from the second. Moving can only change an
+# answer of nothing drawn: a ratio is never made a note, nor a failure a pass.
+SHADES = {"dark": BLACK, "faint": (0x99,) * 3}
+VERDICT = {"dark": "passes", "faint": "fails", "none": "fails", "small": "too small"}
+
+
+def drawn(cells, which, what):
+    size = [100, 40 * len(cells)]
+    pic, nodes = Pic(*size), [window(bounds=[0, 0, *size], window=[0, 0, *size])]
+    for i, cell in enumerate(cells):
+        if not cell[which]:
+            continue
+        way, moved = cell[which]
+        box = [10, 40 * i + 10, *((4, 4) if way == "small" else (60, 20))]
+        if way == "small":
+            pic.fill(box[0] + 1, box[1] + 1, 2, 2, BLACK)
+        elif way != "none" and what == "text":
+            pic.text(box, SHADES[way])
+        elif way != "none":
+            pic.fill(*box, SHADES[way]).fill(box[0] + 2, box[1] + 2, 56, 16, WHITE)
+        nodes.append(node(f"frame/{what}[{i}]", *(("label", "Hi") if what == "text" else
+                                                  ("text", "Field", ["editable"])),
+                          bounds=box, id=f":1.7/{i}", **({"moved": True} if moved else {})))
+    return nodes, pic
+
+
+for what, ways, args in [("text", ["dark", "faint", "none", "small"], ["--passes"]),
+                         ("edge", ["dark", "none"], ["--passes", "--edges", "3"]),
+                         ("edge", ["faint", "none"], ["--passes", "--edges", "4.5"])]:
+    looks = [(way, moved) for way in ways for moved in (False, True)]
+    cells = [(a, b) for a in looks for b in [None, *looks]]
+    for second in (None, drawn(cells, 1, what)):
+        st, out, err = contrast(*drawn(cells, 0, what), *args, second=second)
+        wrong = []
+        for i, (a, b) in enumerate(cells):
+            b = b if second else None
+            said = ["passes" if " passes " in line else "too small" if " too small " in line else
+                    "moved" if "it moved while" in line else "fails"
+                    for line in out if line.startswith(f"frame/{what}[{i}]: ")]
+            # What moved again can pass on what's drawn where it was.
+            settled = b in [("faint", True), *((way, False) for way in ("dark", "faint", "none"))]
+            want = (VERDICT[a[0]] if not a[1] or a[0] == "faint" else VERDICT[b[0]] if settled else
+                    VERDICT[a[0]] if a[0] in SHADES else
+                    {("dark", True): "passes", ("small", False): "too small"}.get(b, "moved"))
+            if said != [want]:
+                wrong.append((a, b, said, want))
+        check(not wrong and len(cells) > 10,
+              f"contrast --from: {what} drawn each way, moved or not, in {'two looks' if second else 'one'}, "
+              f"judged {' '.join(args)} ({wrong}, {err!r})")
+
+# Text that wraps anew as it moves: its lines aren't the first look's.
+def wraps(lines, clip=0, **more):
+    pic, runs = Pic(), []
+    for i, (words, color) in enumerate(lines):
+        box = [10, 10 + 30 * i, 60, 20]
+        if color:
+            pic.text(box, color)
+        runs.append({"run": words, "text": words, "look": {}, "bounds": box})
+    page = "frame/document web[0]"
+    return [window(), node(page, "document web", "p", bounds=[0, clip, 200, 100 - clip]),
+            node(f"{page}/paragraph[0]", "paragraph", "", bounds=[10, 10, 60, 80], id=":1.7/1",
+                 contents=" ".join(w for w, _ in lines), runs=runs, **more)], pic
+
+
+first = wraps([("one two", SHADES["faint"]), ("three", None)], moved=True)
+unseen = wraps([("one", None), ("two", None)], moved=True)
+unplaced = wraps([("one", None), ("two", None)], moved=True)
+unplaced[0][2]["runs"][0]["bounds"] = None
+for case, first, second, want in [
+    ("what failed in the first look, and each line of the second, once it held still", first,
+     wraps([("one", SHADES["faint"]), ("two", BLACK), ("three", SHADES["faint"])]),
+     ["one two: text 2.84", "one: text 2.84", "three: text 2.84", "two: text passes"]),
+    ("a line with no place in the first look, seen in neither", unplaced,
+     wraps([("one", None), ("two", None)], moved=True),
+     ["one: text not measured", "one: text not measured", "two: text not measured"]),
+    ("what failed in the first look and what fails in the second, if that isn't settled", first,
+     wraps([("one", SHADES["faint"]), ("two", None), ("three", BLACK)], moved=True),
+     ["one two: text 2.84", "one: text 2.84", "three: text not measured"]),
+    ("what failed in the first look, if it only fades in the second", first,
+     (*wraps([("one two", SHADES["faint"]), ("three", BLACK)]),
+      wraps([("one two", BLACK), ("three", BLACK)])[1]),
+     ["one two: text 2.84", "three: text not measured"]),
+    ("what failed in the first look, if it's out of view in the second", first,
+     wraps([("one two", SHADES["faint"]), ("three", BLACK)], clip=35),
+     ["one two: text 2.84", "three: text not measured"]),
+    ("lines of the same words, one failing in the first look and both in the second",
+     wraps([("same", SHADES["faint"]), ("same", None)], moved=True),
+     wraps([("same", SHADES["faint"]), ("same", (0xbb,) * 3)]),
+     ["same: text 1.91", "same: text 2.84"]),
+    ("what wasn't seen in the first look, nor in view in the second", unseen,
+     wraps([("one", BLACK), ("two", BLACK)], clip=35),
+     ["one: text not measured", "two: text passes"]),
+]:
+    st, out, err = contrast(*first, "--passes", second=second)
+    got = sorted(re.sub(r'.*?: (text (?:passes|not \w+|[\d.]{4})).*<- .*?"(.*)"$', r"\2: \1", line)
+                 for line in out)
+    check((st, got) == (int(first is unplaced or any("2.84" in line for line in want)), want),
+          f"contrast --from: text wrapped anew, {case} ({st}, {out}, {err!r})")
+
+# What moved, by more than its first picture.
+moved = label(moved=True, id=":1.7/1")
+for case, nodes, screen, args, more, want in [
+    ("text blinked off when it was pictured, failing at its best in the samples", [W, moved], Pic(), [],
+     {"samples": [(PALER, 0, 0), (FAINT, 0, 0)]}, (1, ["text 2.84:1 at best"])),
+    ("a field whose edge what it's in draws",
+     [W, node("frame/panel[0]", "panel", bounds=[20, 20, 100, 40]),
+      node("frame/panel[0]/text[0]", "text", "Notes", ["editable"],
+           bounds=[24, 24, 92, 32], moved=True)],
+     FRAMED, ["--edges", "3", "--strict"], {}, (0, ["edge passes, drawn by what it's in"])),
+    ("text that passed, and can't be placed in the second look",
+     [W, moved, node("frame/label[1]", "label", "Lo", bounds=[10, 60, 60, 20], id=":1.7/2", moved=True)],
+     DARK, [], {"second": ([W, label(bounds=None, id=":1.7/1")], DARK)},
+     (0, ["text passes at 21.00:1", "text not measured, couldn't tell"])),
+]:
+    st, out, err = contrast(nodes, screen, "--passes", *args, **more)
+    check(st == want[0] and len(out) == len(want[1]) and all(w in line for w, line in zip(want[1], out)),
+          f"contrast --from: moved, {case} ({st}, {out}, {err!r})")
+st, out, err = contrast([W, node("frame/button[0]", "button", "Go", bounds=BOX, moved=True)], FAINT.copy().fill(
+    8, 8, 64, 1, WHITE), "--edges", "3", "--json")
+said = json.loads(out[0])
+check([("why" in n) for n in said["problems"] if n["problem"].startswith("text 2.84")] == [False]
+      and len(said["notes"]) == 1,
+      f"contrast --from --json: an edge that moved unseen says nothing of why its text fails ({out})")
 
 r = subprocess.run([sb, "a11y", "contrast", "--help"], capture_output=True, text=True)
 check("GTK 4's isn't measured" not in r.stdout and "gtk4.json" in r.stdout,

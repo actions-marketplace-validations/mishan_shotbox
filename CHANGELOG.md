@@ -168,6 +168,8 @@
   answered 304, not modified, for one it had already (#441).
 - `check` and `a11y tabwalk` stopped at the toolbar in Playwright's Firefox,
   which marks two nodes focused as Tab goes into the page (#442).
+- `a11y contrast` said text wasn't seen if it moved just before its picture.
+  It looks once more then, and says so if it still can't tell (#443).
 - `a11y lint` missed pictures with no `alt` in a web page: Chromium names
   the main one itself (`To get missing image descriptions, open the context
   menu.`). In Firefox it could miss any node with no name: Firefox says
