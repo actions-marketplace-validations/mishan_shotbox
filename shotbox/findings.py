@@ -51,7 +51,8 @@ PLACES = (lambda v: all(map(is_place, each(v))) and v, 'words, { css = "SELECTOR
 FAULT = (lambda v: v in FAULTS, f"one of {', '.join(FAULTS)}")
 LOOK = {"see": PLACES, "gone": PLACES, "has": FAULT, "no": FAULT}
 LOOKS = (lambda v: v and all(isinstance(one, dict) for one in each(v)), "a look, { see = ... }, or a list of them")
-REPLAY = {"right": LOOKS, "wrong": LOOKS, "step": (lambda v: isinstance(v, list) and v, "[[finding.replay.step]] tables")}
+REPLAY = {"right": LOOKS, "wrong": LOOKS, "step": (lambda v: isinstance(v, list) and v, "[[finding.replay.step]] tables"),
+          "look": (words, "a question, for whoever looks at the pictures")}
 OF_WALKS = ("full", "only", "apart", "away", "needs")
 
 
@@ -74,7 +75,9 @@ def each(v):
 
 def replay(it, no):
     """What's wrong with the steps of a finding and what they look for."""
-    shape(it, REPLAY, no)
+    shape(it, REPLAY, no, ("right", "wrong") if "look" in it else ("look",))
+    if "look" in it and {"right", "wrong"} & {*it}:
+        no("look is instead of right and wrong")
     steps = it.get("step")
     if not REPLAY["step"][0](steps):
         return

@@ -64,12 +64,13 @@ again = 150
 # On the version they were found on: do the steps show it?
 shotbox replay shop.toml --prove --site http://localhost:8001 --build old --on desk
 # On the new one: is it gone?
-shotbox replay shop.toml --site http://localhost:8002 --build new --on desk
+shotbox replay shop.toml --site http://localhost:8002 --build new --on desk --out report
 ```
 
 The first says "proven: pay-twice, on desk, build old: the fault showed in 3 of
 3 tries", and the second "fixed: pay-twice, on desk, build new: it showed in 3
-of 3 tries before, and in none of 3 now".
+of 3 tries before, and in none of 3 now". `report/index.html` has it with a
+picture of each.
 
 `steps`, `seen` and `expected` are for people, as ever. The replay's steps are
 those of [a walk](walk.md), but for `full`, `only`, `apart`, `away` and
@@ -81,6 +82,11 @@ every replay in the file can be in a table of its own, none of which is needed:
 ready = "document.documentElement.dataset.ready"    # if your pages say so, as a walk's
 checks = { shortened = ".name", console = ["favicon.ico"] }
 ```
+
+Where only a person can say, a replay has a `look`, the question, instead of
+`right` and `wrong`: `look = "Can the total be read beside the banner?"`. Its
+steps are taken once on each version, for a picture at the end of the last one's
+`within`, and the answer is "couldn't tell".
 
 A command that a step runs before or after it gets `--site` as `$SHOTBOX_SITE`,
 so that it can make what a try needs on the version that's being tried. With
@@ -263,6 +269,17 @@ and one couldn't be told. A finding without steps can't be told.
 replay**: what they buy, send or delete is bought, sent or deleted. So a site
 that isn't on this machine is refused without `--not-local`. Have `before` make
 what each try needs, with `{run}` in its name.
+
+## The page
+
+`--out DIR`, new or empty, gets `index.html` (no script, no server): what's
+still there, then what couldn't be told and why, then what's fixed, each with a
+picture from the proof and one from now, side by side. `results.json` holds the
+same, and the pictures are beside it. They show whatever the page did, and
+unlike the database, others on this machine may be able to read them.
+
+The pictures are for a person to judge by, and decide nothing here. `right` can
+be on a page for a reason nobody thought of: look at those that are fixed too.
 
 ## What's kept
 

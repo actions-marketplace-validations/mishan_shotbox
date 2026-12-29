@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unicodedata
+from html import escape
 from math import comb
 from pathlib import Path
 from typing import NamedTuple
@@ -22,6 +23,7 @@ from urllib.parse import urlsplit
 from . import findings, targets
 from .findings import each
 from .options import Parser
+from .page import STYLE, fresh, shell
 from .session import SessionError
 from .walk import (LOOKS, NOT_YET, PLACES, SCRIPT, WITHIN, Broken, Leased, Secrets, Touched, because, brief, do, guarded,
                    heard, leased, look, named, picture, plain, safe)
@@ -138,6 +140,8 @@ class Case(NamedTuple):
     """A finding, as a replay needs it."""
     id: str
     on: list
+    told: dict      # as it's written, for the page
+    look: str       # what a person is to say, where there's no right and wrong
     steps: list
     right: list
     wrong: list
@@ -498,6 +502,7 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
 
     def stilled(still):
         end = time.monotonic() + within
+        time.sleep(0.2)     # since the last look: two at once would see it rest
         while not follow(still, True):
             if time.monotonic() > end:
                 raise Broken(f"{still} never came to rest in {within} s")
@@ -551,6 +556,8 @@ def steps_of(browser, case, site, secrets, folder, hold, word):
         where, within = "after the last step", part.get("within", WITHIN)
         was["taken"] = True
         settle(glance, within, within if hold is None else hold)
+        if case.look:
+            return ended(f"for a person to say: {case.look}")
         if "moved" in asked:
             stilled(part["still"])
         # A step that only scrolls breaks if nothing moved.
@@ -667,6 +674,14 @@ class Kept:
         return any(Try(json.loads(sights), broke=broke).fault_ms() is not None for sights, broke in self.ask(
             "SELECT sights, broke FROM try JOIN sitting ON sitting.id = sitting JOIN run ON run.id = run WHERE finding = ? AND target = ? AND build = ?", case.id, target, build))
 
+    def picture(self, tries):
+        """Of how one of these ended, best one that didn't go right: its bytes and its hash, or None."""
+        shas = [t.picture for t in sorted(tries, key=lambda t: t.saw() != RIGHT) if t.picture]
+        return self.ask("SELECT png, sha256 FROM picture WHERE sha256 = ?", shas[-1])[0] if shas else None
+
+    def about(self, sitting):
+        return dict(zip(("build", "began"), self.ask("SELECT build, began FROM sitting JOIN run ON run.id = run WHERE sitting.id = ?", sitting)[0]))
+
 
 def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -698,10 +713,11 @@ def cases(path, only):
             continue
         it = f["replay"]
         steps = [{**s, "ready": whole["ready"]} if "ready" in whole else s for s in it["step"]]
-        found.append(Case(f["id"], f["on"], steps, each(it["right"]), each(it["wrong"]), whole.get("checks", {}), [*files_of(steps, path.resolve().parent)]))
+        found.append(Case(f["id"], f["on"], f, it.get("look"), steps, each(it.get("right", [])), each(it.get("wrong", [])), whole.get("checks", {}),
+                          [*files_of(steps, path.resolve().parent)]))
     if not found:
         raise SessionError(f"{path}: none of these findings has a replay: docs/replay.md")
-    return found, without
+    return report["title"], found, without
 
 
 def fingerprint(case, target):
@@ -713,7 +729,7 @@ def fingerprint(case, target):
 def as_it_is(path, case, target):
     """The fingerprint again, from the disk; None if it can't be told."""
     with contextlib.suppress(SessionError, OSError):
-        return fingerprint(cases(path, [case.id])[0][0], target)
+        return fingerprint(cases(path, [case.id])[1][0], target)
 
 
 class Plan(NamedTuple):
@@ -724,6 +740,8 @@ class Plan(NamedTuple):
 
 
 def plan(a, kept, case, target):
+    if case.look:
+        return Plan(lambda tries: tries, None)
     if not a.prove:
         sitting, by = proof_of(kept, case, target, fingerprint(case, target))
         return Plan(functools.partial(answer, by, seen_here=kept.seen(case, target, a.build)), max([HOLD_S, *(2 * t.fault_ms() / 1000 for t in by if t.saw() == WRONG)]), sitting)
@@ -773,7 +791,7 @@ def proof_of(kept, case, target, made_of):
 
 def since(kept, case, target, made_of):
     """What changed since it was last proven there, or nothing if it never was."""
-    called = {"steps": "its steps or `ready`", "right": "`right`", "wrong": "`wrong`", "checks": "`checks`", "target": "the target's config"}
+    called = {"steps": "its steps or `ready`", "right": "`right`", "wrong": "`wrong`", "checks": "`checks`", "look": "`look`", "target": "the target's config"}
     now = json.loads(made_of or "{}")
     for sitting, build, of in kept.proofs(case, target):
         if (proof(kept.tries(sitting)) or [False])[0]:
@@ -787,7 +805,7 @@ def tries_of(a, kept, case, target, sat):
     if (case.id, target) not in sat:
         return []
     sitting, made_of, by = sat[case.id, target]
-    same = made_of == as_it_is(a.file, case, target) and (a.prove or by == proof_of(kept, case, target, made_of)[0])
+    same = made_of == as_it_is(a.file, case, target) and (a.prove or case.look or by == proof_of(kept, case, target, made_of)[0])
     return kept.tries(sitting) + ([] if same else [Try([], changed=True)])
 
 
@@ -813,24 +831,87 @@ def proven(a, kept, found, without, sat):
 
 
 def answers(a, kept, found, without, sat):
-    """Say what became of each finding, the worst first, and the exit status."""
-    lines, whole = [], []
+    """What became of each finding, the worst first, with its pictures' bytes."""
+    whole = []
     for case in found:
         said = []
         for target in case.on:
             made_of = as_it_is(a.file, case, target)
-            by = proof_of(kept, case, target, made_of)[1]
-            what, why = answer(by, tries_of(a, kept, case, target, sat), kept.seen(case, target, a.build)) or (UNSURE, NOT_TRIED)
-            said.append((what, why + ("" if by else since(kept, case, target, made_of)), target))
-        whole.append(min((what for what, _, _ in said), key=WORST.index))
-        lines += [(what, f"{case.id}, on {target}, build {a.build}: {why}") for what, why, target in said]
-    for f in without:
-        whole.append(UNSURE)
-        lines.append((UNSURE, f"{f['title']}: it has no steps"))
-    for what, line in sorted(lines, key=lambda one: WORST.index(one[0])):
-        told(f"{what}: {line}")
-    told(f"{len(whole)} finding{'s' * (len(whole) != 1)}: " + ", ".join(f"{whole.count(what)} {what}" for what in WORST if what in whole))
-    return 1 if STILL in whole else 2 if UNSURE in whole else 0
+            before, by = proof_of(kept, case, target, made_of)
+            (after, *_), tries = sat.get((case.id, target), (None,)), tries_of(a, kept, case, target, sat)
+            if case.look:
+                got = (UNSURE, MEANWHILE if any(t.changed for t in tries) else tries[-1].why()) if tries else None
+            else:
+                got = answer(by, tries, kept.seen(case, target, a.build))
+            what, why = got or (UNSURE, NOT_TRIED)
+            said.append({"target": target, "answer": what, "why": why + ("" if by else since(kept, case, target, made_of))} | {
+                when: {"build": kept.about(sitting)["build"], "began": kept.about(sitting)["began"], "browser": some[-1].browser, "tries": len(some), "showed": sum(t.saw() == WRONG for t in some), "picture": kept.picture(some)}
+                for when, sitting in (("before", before), ("now", after)) if sitting for some in [kept.tries(sitting)]})
+        whole.append({"answer": min((one["answer"] for one in said), key=WORST.index), "finding": case.told, "on": sorted(said, key=lambda one: WORST.index(one["answer"]))})
+    whole += [{"answer": UNSURE, "finding": f, "on": [{"target": t, "answer": UNSURE, "why": "it has no steps"} for t in f["on"]]} for f in without]
+    return sorted(whole, key=lambda one: WORST.index(one["answer"]))
+
+
+def in_all(whole):
+    had = [one["answer"] for one in whole]
+    return f"{len(had)} finding{'s' * (len(had) != 1)}: " + ", ".join(f"{had.count(what)} {what}" for what in WORST if what in had)
+
+
+# Its page
+
+MORE = """body { max-width: 64rem } section { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 14px } h2 { margin: 0 0 6px } h3 { margin-top: 14px }
+.both { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; align-items: start; margin-top: 8px } figure { margin: 0 } figure img { max-height: 32rem; margin-top: 4px }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 8px 0 } dt { color: var(--soft) } dd { margin: 0 }
+"""
+CLASSES = {STILL: "broken", UNSURE: "off", FIXED: "works"}
+
+
+def in_words(looks):
+    """What a side of a replay looks for, for a reader."""
+    def places(some):
+        return " and ".join(at["css"] if isinstance(at, dict) else f'"{at}"' for at in each(some))
+    return "; or ".join(", ".join(filter(None, [
+        places(look["see"]), "gone" in look and f"without {places(look['gone'])}",
+        "has" in look and f"with a fault: {look['has']}", "no" in look and f"with no fault: {look['no']}"])) for look in looks)
+
+
+def html(report):
+    def mark(what):
+        return f'<span class="is {CLASSES[what]}">{what}</span>'
+
+    def figure(when, side, n):
+        if not side:
+            return f"<figure><figcaption>{when}: not tried</figcaption></figure>"
+        caption = f"{when}: {side['build']}, {side['browser']}, {side['began'][:10]}"
+        image = (f'<a href="{side["picture"]}" aria-labelledby="{n}"><img src="{side["picture"]}" alt=""></a>' if "picture" in side else "<p>There's no picture.</p>")
+        return f'<figure><figcaption id="{n}"><small>{escape(caption)}</small></figcaption>{image}</figure>'
+
+    def section(n, one):
+        f, replay_ = one["finding"], one["finding"].get("replay", {})
+        rows = [("Seen", f["seen"]), ("Expected", f["expected"]), ("Steps", "; ".join(f["steps"])), *([("To judge", replay_["look"])] if "look" in replay_ else []),
+                *((name, in_words(each(replay_[key]))) for name, key in (("If right", "right"), ("If wrong", "wrong")) if key in replay_)]
+        return f"""<section id="{escape(f.get('id', f'f{n}'))}">
+<h2>{escape(f["title"])} {mark(one["answer"])}</h2>
+<dl>{"".join(f"<dt>{name}</dt><dd>{escape(what)}</dd>" for name, what in rows)}</dl>
+{"".join(f'<h3>On {escape(on["target"])}: {on["answer"]}</h3><p>{escape(on["why"])}</p>' + (f'<div class="both">{figure("Before", on.get("before"), f"b{n}-{k}")}{figure("Now", on.get("now"), f"n{n}-{k}")}</div>' if "before" in on or "now" in on else "") for k, on in enumerate(one["on"]))}
+</section>"""
+    return shell(f'{escape(report["title"])}: {report["summary"]}', STYLE + MORE, f"""<header><h1>{report["summary"]}</h1>
+<p>{escape(report["title"])}, build {escape(report["build"])}, as it was given. <small>{escape(report["site"])}, {report["date"]}</small></p>
+{"".join(f"<p>{escape(note)}</p>" for note in report["notes"])}</header>
+<main>
+{"".join(section(n, one) for n, one in enumerate(report["findings"], 1))}
+</main>""")
+
+
+def write(report, out):
+    """The page and the same as data, with each picture beside them once."""
+    for side in (one[when] for f in report["findings"] for one in f["on"] for when in ("before", "now") if when in one):
+        png, sha = side.pop("picture") or (None, None)
+        if png:
+            side["picture"] = f"{sha[:16]}.png"
+            (out / side["picture"]).write_bytes(png)
+    (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    (out / "index.html").write_bytes(html(report).encode("utf-8", "replace"))
 
 
 def run(a, secrets):
@@ -841,12 +922,14 @@ def run(a, secrets):
     if there.hostname not in LOOPBACK and not a.not_local:
         raise SessionError(f"{there.hostname} isn't this machine. Each finding's steps are taken up to {MOST if a.prove else needed(MOST)} times, and what they buy, send or delete "
                            "there is really bought, sent or deleted each time. With --not-local that's fine")
+    if a.prove and a.out:
+        raise SessionError("--out is for the answers, and --prove gives none")
     a.build = a.build.strip()
     if not a.build:
         raise SessionError("--build says what the site was built from, in words that differ for each version")
     if len({*a.on}) < len(a.on):
         raise SessionError("each target is given once")
-    found, without = cases(a.file, a.only)
+    title, found, without = cases(a.file, a.only)
     known = targets.config()
     for target in [*a.on, *(t for c in found for t in c.on)]:
         if target not in known:
@@ -859,6 +942,8 @@ def run(a, secrets):
             secrets.read(step["type"]["secret"], True)
     os.environ["SHOTBOX_SITE"] = a.site      # for what the steps' commands make there
     kept = Kept(a.file.with_suffix(".replay.db"), a.prove)
+    if a.out:
+        fresh(a.out)
     left, sat = {target: {} for target in a.on}, {}
     wrong = None
     try:
@@ -866,7 +951,19 @@ def run(a, secrets):
     except (SessionError, KeyboardInterrupt, SystemExit) as e:
         wrong = str(e) if isinstance(e, SessionError) else "stopped"
     notes = [safe(said, secrets) for said in [wrong, *(line for one in left.values() for line in one.get("left", []))] if said]
-    status = (proven if a.prove else answers)(a, kept, found, without, sat)
+    if a.prove:
+        status = proven(a, kept, found, without, sat)
+    else:
+        whole = answers(a, kept, found, without, sat)
+        for one in whole:
+            for on in one["on"]:
+                told(f"{on['answer']}: {one['finding'].get('id', one['finding']['title'])}, on {on['target']}, build {a.build}: {on['why']}")
+        told(in_all(whole))
+        status = {FIXED: 0, STILL: 1, UNSURE: 2}[whole[0]["answer"]]
+        if a.out:
+            write({"title": title, "summary": in_all(whole), "site": a.site, "build": a.build, "date": time.strftime("%Y-%m-%d %H:%M %Z"),
+                   "notes": notes, "findings": whole}, a.out)
+            told(a.out / "index.html")
     for note in notes:
         sys.stderr.write(f"shotbox: {note}\n")
     return status or (2 if notes else 0)
@@ -883,6 +980,7 @@ def main(argv):
     p.add_argument("--site", required=True, metavar="URL", help="where this version is")
     p.add_argument("--build", required=True, metavar="TEXT", help="what it was built from")
     p.add_argument("--on", action="append", required=True, metavar="TARGET", help="a target of the config's that findings are on (repeatable)")
+    p.add_argument("--out", type=Path, metavar="DIR", help="a new or empty folder, for a page of the answers with pictures from before and now")
     p.add_argument("--only", action="append", default=[], metavar="ID", help="this finding alone (repeatable)")
     p.add_argument("--not-local", action="store_true", help="the site isn't on this machine, and the steps can be taken there again and again")
     secrets = Secrets()
