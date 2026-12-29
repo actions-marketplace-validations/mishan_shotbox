@@ -32,6 +32,11 @@ if at.with_name("slow").exists() and sys.argv[1:] == ["shell", "wm size"]:
 if at.with_name("hung").exists():
     time.sleep(30)
 d = json.loads(at.read_text())
+def keep():
+    # Whole at once: the test reads it meanwhile.
+    new = at.with_name(f"device.{os.getpid()}")
+    new.write_text(json.dumps(d))
+    new.replace(at)
 args, said = sys.argv[1:], []
 if args == ["devices"]:
     said = ["List of devices attached"] + ([f"{d['serial']}\\t{d['state']}"] if d["state"] else [])
@@ -56,7 +61,7 @@ for one in " ".join(args[1:]).split(";") if args[0] == "shell" else []:
     if w[:2] == ["settings", "get"]:
         said.append(d["settings"].get(w[3], "null"))
     elif w[:2] == ["settings", "put"] and d["guarded"]:
-        at.write_text(json.dumps(d))
+        keep()
         sys.exit("SecurityException: writing to settings requires:android.permission.WRITE_SECURE_SETTINGS\\n\\tat a.b")
     elif w[:2] == ["settings", "put"]:
         d["settings"][w[3]] = w[4]
@@ -76,7 +81,7 @@ for one in " ".join(args[1:]).split(";") if args[0] == "shell" else []:
     elif w[:2] == ["uiautomator", "dump"] and d["question"]:
         said.append('<node text="Allow while visiting the site" resource-id="" bounds="[0,0][9,9]"/>')
 d["calls"].append(args)
-at.write_text(json.dumps(d))
+keep()
 print("\\n".join(said))
 """
 DRIVER = """#!/usr/bin/env python3
