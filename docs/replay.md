@@ -271,7 +271,8 @@ what each try needs, with `{run}` in its name.
 `--out DIR`, new or empty, gets `index.html` (no script, no server): what's
 still there, then what couldn't be told and why, then what's fixed, each with a
 picture from the proof and one from now, side by side. `results.json` holds the
-same, and the pictures are beside it.
+same, and the pictures are beside it. They show whatever the page did, and
+unlike the database, others on this machine may be able to read them.
 
 The pictures are for a person to judge by, and decide nothing here. `right` can
 be on a page for a reason nobody thought of: look at those that are fixed too.
