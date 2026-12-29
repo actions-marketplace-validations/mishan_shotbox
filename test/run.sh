@@ -40,7 +40,8 @@ if [ -n "${SHOTBOX_LANES-}" ]; then
   trap 'rm -rf "$logs"' EXIT
   lane() {
     for p; do
-      SHOTBOX_PART=$p sh "$0" > "$logs/$p" 2>&1 || : > "$logs/$p.failed"
+      # A shell's background job, and what it starts, is deaf to SIGINT.
+      SHOTBOX_PART=$p env --default-signal=INT,QUIT sh "$0" > "$logs/$p" 2>&1 || : > "$logs/$p.failed"
       echo "== $p"; cat "$logs/$p"
     done
   }
