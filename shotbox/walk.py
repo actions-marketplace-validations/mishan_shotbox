@@ -435,6 +435,12 @@ SHAPES = {
 }
 
 
+def read_checks(path, checks):
+    for key, value in checks.items() if isinstance(checks, dict) else [("checks", checks)]:
+        if key not in CHECKS or not CHECKS[key][0](value):
+            raise SessionError(f"{path}: checks: {key} is " + (CHECKS[key][1] if key in CHECKS else "nothing known"))
+
+
 def read(path):
     """The walk's site, steps and checks, or why it can't be one."""
     walk = targets.toml(path)
@@ -444,9 +450,16 @@ def read(path):
         raise SessionError(f"{path}: a walk is a site and one [[step]] or more, and maybe [checks] and what makes "
                            "a page ready, in JavaScript, and nothing else")
     if checks is not None:
-        for key, value in checks.items() if isinstance(checks, dict) else [("checks", checks)]:
-            if key not in CHECKS or not CHECKS[key][0](value):
-                raise SessionError(f"{path}: checks: {key} is " + (CHECKS[key][1] if key in CHECKS else "nothing known"))
+        read_checks(path, checks)
+    read_steps(path, site, steps)
+    if urlsplit(site).scheme not in ("http", "https") or not urlsplit(site).hostname:
+        raise SessionError(f"{path}: site is an address, http:// or https://")
+    for step in steps if ready else []:
+        step["ready"] = ready
+    return site, steps, checks
+
+
+def read_steps(path, site, steps):
     for n, step in enumerate(steps, 1):
         def no(why, n=n):
             raise SessionError(f"{path}: step {n}: {why}")
@@ -476,11 +489,6 @@ def read(path):
             no("one apart needs a go of its own")
         if urlsplit(urljoin(site, step.get("go", "")))[:2] != urlsplit(site)[:2]:
             no("go leaves the site")
-    if urlsplit(site).scheme not in ("http", "https") or not urlsplit(site).hostname:
-        raise SessionError(f"{path}: site is an address, http:// or https://")
-    for step in steps if ready else []:
-        step["ready"] = ready
-    return site, steps, checks
 
 
 def until(seconds, attempt):
@@ -548,14 +556,16 @@ def is_ready(browser, ready):
         raise Broken(f"the page never was ready: {ready}")
 
 
-def do(browser, site, step, secrets, folder, slow):
-    """Take a step, and say what was wrong with it all the same."""
-    within, scope, marks = step.get("within", WITHIN), step.get("in"), browser.marks
+def do(browser, site, step, secrets, folder, slow, glance=lambda acted: None):
+    """Take a step, and say what was wrong with it all the same. `glance` is
+    called whenever we wait, with whether the step has acted yet."""
+    within, scope, marks, acted = step.get("within", WITHIN), step.get("in"), browser.marks, False
 
     def places(what):
         """Where they are once they rest, as a scroll or an animation may still run."""
         before, end = None, time.monotonic() + within
         while time.monotonic() < end:
+            glance(acted)
             now = browser.run(PLACES, what)
             if now and now == before:
                 return {name: at for name, *at in now}
@@ -564,6 +574,7 @@ def do(browser, site, step, secrets, folder, slow):
         raise Broken(f"{what} never came to rest in {within} s" if before else f"nothing on the page is {what}")
 
     def tap():
+        glance(False)
         it = the_one(browser, step["tap"], PRESSED, scope)
         # The driver's own click is a mouse's, whose place is settled as it comes
         # down: only a finger's click goes to what has moved there since.
@@ -578,10 +589,12 @@ def do(browser, site, step, secrets, folder, slow):
         opened(browser, urljoin(site, step["go"]), within, step.get("ready"))
     if "tap" in step:
         until(within, tap)
+        acted = True
     if "type" in step:
         text = step["type"]
 
         def enter():
+            glance(acted)
             field = the_one(browser, step["into"], FIELD, scope)
             if isinstance(text, dict) and not browser.is_password(field):
                 raise Broken("a secret goes only into a password field, and this isn't one")
@@ -598,14 +611,16 @@ def do(browser, site, step, secrets, folder, slow):
         browser.scroll(step["scroll"])
 
         def scrolled():
+            glance(True)
             if not any((now - then) * step["scroll"] > 0 for then, now in zip(was, browser.run(tops, under))):
                 raise Broken("the scroll moved nothing")
         until(within, scrolled)
+    acted = True
     for what, there in (("see", True), ("gone", False)):
         if what in step:
-            until(within, lambda at=step[what], there=there: look(browser, at, there, within))
+            until(within, lambda at=step[what], there=there: [glance(True), look(browser, at, there, within)])
     if "after" in step:
-        until(within, lambda: command(step["after"], max(within, 60), folder))
+        until(within, lambda: [glance(True), command(step["after"], max(within, 60), folder)])
     found = []
     if still:
         found = moved(marks[still], places(still))
@@ -669,11 +684,21 @@ def look_over(browser, checks):
     return [*dict.fromkeys(found)], missed
 
 
+def plain(text):
+    """Without what a terminal acts on, or what turns the order of what's read."""
+    return re.sub(r"[\x00\x03-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]", "", text)
+
+
+def safe(text, secrets):
+    """Plain, and without secrets: one can have in it what isn't plain, and what isn't can hide one."""
+    return plain(secrets.clean(plain(secrets.clean(text))))
+
+
 def brief(text, secrets):
     """Shortened only once secrets are out of it: part of one is still telling."""
     def short(s, most):
         return s if len(s) <= most else s[:most - 3] + "..."
-    said, *more = secrets.clean(text).split("\n")     # a driver's stack follows
+    said, *more = safe(text, secrets).split("\n")     # a driver's stack follows
     if more and more[0].startswith("from "):    # but first what it was
         said += f" {more[0]}"
     return short(re.sub("\x01(.*?)\x02", lambda m: short(m[1], LONG[0]), said), LONG[1])

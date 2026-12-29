@@ -702,6 +702,11 @@ The same steps in each target's browser, and one page of how they went:
 What testing found, checked for completeness and made one page:
 [findings.md](findings.md).
 
+## replay
+
+A finding's steps taken again, to prove that they show it:
+[replay.md](replay.md).
+
 ## Session options
 
 `shoot`, `run` and `start` take the session options: `--screen WxH`
