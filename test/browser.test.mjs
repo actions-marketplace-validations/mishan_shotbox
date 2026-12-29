@@ -753,9 +753,9 @@ if (fox)
         {
             const got = spawnSync(shotbox, ['run', '--a11y', '--', 'sh', '-c', `
                 "$2" --new-instance --profile "$1/profile" "file://$1/page.html" >/dev/null 2>&1 &
-                "$0" wait node '^Third$' --window 'a11y-three.*' --timeout 60 >/dev/null
-                "$0" focus 'a11y-three.*'; "$0" key ctrl+l
-                "$0" wait node Search --window 'a11y-three.*' --state focused >/dev/null
+                "$0" wait node '^Third$' --window 'a11y-three.*' --timeout 60 >/dev/null &&
+                "$0" focus 'a11y-three.*' && "$0" key ctrl+l &&
+                "$0" wait node Search --window 'a11y-three.*' --state focused >/dev/null &&
                 "$0" check --window 'a11y-three.*' --skip name --json
                 st=$?; kill $!; exit $st`, shotbox, dir, fox], { encoding: 'utf8' });
 
